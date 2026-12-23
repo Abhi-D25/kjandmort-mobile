@@ -1,12 +1,6 @@
 import { getCountriesAggregate, getCountryDetails, getAllCountries, getCuisines, getRestaurantsIndex } from '../../../lib/supabase.js'
 import { applyCors } from '../../../lib/cors.js'
-import {
-  addVisit,
-  buildVisitPayload,
-  errorResponse,
-  readJsonBody,
-  withPasscode
-} from '../../../lib/kjmort-rpc.js'
+import { createVisit, errorResponse } from '../../../lib/kjmort-rpc.js'
 
 export const dynamic = 'force-dynamic'
 
@@ -22,19 +16,6 @@ async function countryResponse(countryCode) {
   return country
     ? Response.json(country)
     : Response.json({ error: 'Country not found' }, { status: 404 })
-}
-
-async function createVisit(request) {
-  const body = await readJsonBody(request)
-  const row = await withPasscode(request, body, passcode =>
-    addVisit(passcode, {
-      // Defaults, overridden by whatever the request provides
-      visit_date: new Date().toISOString().split('T')[0],
-      items_devoured: '',
-      is_fusion: false,
-      ...buildVisitPayload(body)
-    }))
-  return Response.json({ success: true, data: [row] })
 }
 
 // More specific route files (restaurants, visit/[id], places/*) take

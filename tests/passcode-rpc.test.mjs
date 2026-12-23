@@ -29,21 +29,31 @@ globalThis.fetch = async (url, init = {}) => {
 
 const { GET, POST } = await import('../app/api/[[...path]]/route.js')
 const { PUT, DELETE } = await import('../app/api/visit/[id]/route.js')
-const { verifyPasscode } = await import('../lib/kjmort-rpc.js')
+const restaurants = await import('../app/api/restaurants/route.js')
+const { mapRpcError, verifyPasscode } = await import('../lib/kjmort-rpc.js')
 
 after(() => {
   globalThis.fetch = realFetch
   console.error = realConsoleError
 })
 
-const pgError = (message, code = 'P0001') => Response.json({ message, code }, { status: 400 })
+const pgError = (message, code) => Response.json({ message, code }, { status: 400 })
+const rpcName = request => request.url.pathname.replace('/rest/v1/rpc/', '')
 
-function fakeDatabase({ url, body }) {
-  if (body.p_passcode !== GOOD) return pgError('invalid passcode')
-  if (url.pathname.endsWith('/delete_visit')) return Response.json(true)
-  if (url.pathname.endsWith('/verify_passcode')) return Response.json(true)
-  return Response.json({ id: 'v1', ...body.p_payload })
+// Mirrors the live functions: verify_passcode answers false for a wrong
+// passcode, while the write functions raise 28P01.
+function fakeDatabase(request) {
+  const { p_passcode, p_id } = request.body
+  const name = rpcName(request)
+  if (name === 'verify_passcode') return Response.json(p_passcode === GOOD)
+  if (p_passcode !== GOOD) return pgError('invalid_passcode', '28P01')
+  if (name === 'delete_visit') return Response.json(true)
+  return Response.json({ id: p_id || 'v1', restaurant_name: request.body.p_restaurant_name })
 }
+
+// Accepts the passcode, then answers the write itself with `answer`.
+const respondToWrite = answer => request =>
+  rpcName(request) === 'verify_passcode' ? Response.json(true) : answer()
 
 beforeEach(() => {
   requests = []
@@ -84,69 +94,149 @@ test('writes with a wrong passcode get 401', async () => {
     assert.equal(response.status, 401, method)
     assert.deepEqual(await response.json(), { error: 'Invalid passphrase', code: 'INVALID_PASSCODE' })
   }
+  // The failed attempt is logged by verify_passcode, and no write is tried
+  assert.deepEqual(requests.map(rpcName), ['verify_passcode', 'verify_passcode', 'verify_passcode'])
 })
 
-test('valid writes go only through kjmort RPCs', async () => {
-  const body = {
-    ...VISIT,
-    passcode: 'ignored when the header is set',
-    kj_favorite: 'Butter chicken',
-    place_id: 'P1',
-    latitude: 33.74,
-    longitude: -117.82,
-    google_maps_uri: 'https://maps.google.com/?cid=1',
-    visit_date: '2026-12-20',
-    notes: 'Great',
-    unknown_column: 'dropped'
-  }
-  const payload = {
-    ...VISIT,
-    king_julien_favorite: 'Butter chicken',
-    place_id: 'P1',
-    latitude: 33.74,
-    longitude: -117.82,
-    google_maps_uri: 'https://maps.google.com/?cid=1',
-    visit_date: '2026-12-20',
-    notes: 'Great'
-  }
+const FULL_BODY = {
+  ...VISIT,
+  passcode: 'ignored when the header is set',
+  items: { appetizers: ['Samosa'], entrees: [], drinks: [], dessert: [] },
+  items_devoured: 'Everything',
+  notes: 'Ask for the corner booth',
+  kj_favorite: 'Butter chicken',
+  mort_favorite: 'Naan',
+  rating: 5,
+  is_fusion: true,
+  fusion_country_id: 'c-mx',
+  visit_date: '2026-12-20',
+  place_id: 'P1',
+  latitude: 33.74,
+  longitude: -117.82,
+  google_maps_uri: 'https://maps.google.com/?cid=1',
+  unknown_column: 'dropped'
+}
+const FULL_ARGS = {
+  p_country_id: 'c-in',
+  p_restaurant_name: 'Masala Bae',
+  p_location: 'Tustin, CA',
+  p_items_devoured: 'Everything',
+  p_notes: 'Ask for the corner booth',
+  p_king_julien_favorite: 'Butter chicken',
+  p_mort_favorite: 'Naan',
+  p_rating: 5,
+  p_is_fusion: true,
+  p_fusion_country_id: 'c-mx',
+  p_visit_date: '2026-12-20',
+  p_items: { appetizers: ['Samosa'], entrees: [], drinks: [], dessert: [] },
+  p_place_id: 'P1',
+  p_latitude: 33.74,
+  p_longitude: -117.82,
+  p_google_maps_uri: 'https://maps.google.com/?cid=1'
+}
+const EMPTY_ARGS = {
+  p_country_id: 'c-in',
+  p_restaurant_name: 'Masala Bae',
+  p_location: 'Tustin, CA',
+  p_items_devoured: '',
+  p_notes: null,
+  p_king_julien_favorite: null,
+  p_mort_favorite: null,
+  p_rating: null,
+  p_is_fusion: false,
+  p_fusion_country_id: null,
+  p_visit_date: null,
+  p_items: null,
+  p_place_id: null,
+  p_latitude: null,
+  p_longitude: null,
+  p_google_maps_uri: null
+}
 
+test('valid writes verify first, then call kjmort RPCs with the exact named parameters', async () => {
   for (const method of ['POST', 'PUT', 'DELETE']) {
-    const response = await write(method, { body, passcode: GOOD })
+    const response = await write(method, { body: FULL_BODY, passcode: GOOD })
     assert.equal(response.status, 200, method)
     assert.equal((await response.json()).success, true)
   }
 
-  assert.deepEqual(requests.map(r => r.url.pathname), [
-    '/rest/v1/rpc/add_visit', '/rest/v1/rpc/update_visit', '/rest/v1/rpc/delete_visit'
+  // Only RPC paths: a direct insert, update or delete would hit /rest/v1/restaurants
+  assert.deepEqual(requests.map(request => request.url.pathname), [
+    '/rest/v1/rpc/verify_passcode', '/rest/v1/rpc/add_visit',
+    '/rest/v1/rpc/verify_passcode', '/rest/v1/rpc/update_visit',
+    '/rest/v1/rpc/verify_passcode', '/rest/v1/rpc/delete_visit'
   ])
   for (const request of requests) {
     assert.equal(request.method, 'POST')
     assert.equal(request.headers.get('content-profile'), 'kjmort')
   }
-  assert.deepEqual(requests[0].body, {
-    p_passcode: GOOD,
-    p_payload: { items_devoured: '', is_fusion: false, ...payload }
-  })
-  assert.deepEqual(requests[1].body, { p_passcode: GOOD, p_id: 'v1', p_payload: payload })
-  assert.deepEqual(requests[2].body, { p_passcode: GOOD, p_id: 'v1' })
+  assert.deepEqual(requests[0].body, { p_passcode: GOOD })
+  assert.deepEqual(requests[1].body, { p_passcode: GOOD, ...FULL_ARGS })
+  assert.deepEqual(requests[3].body, { p_passcode: GOOD, p_id: 'v1', ...FULL_ARGS, p_update_items: true })
+  assert.deepEqual(requests[5].body, { p_passcode: GOOD, p_id: 'v1' })
 })
 
-test('the passcode can come from the body and is kept out of the payload', async () => {
+test('POST /api/restaurants adds a visit like POST /api/visit', async () => {
+  const post = passcode => restaurants.POST(new Request('https://kjandmort-mobile.vercel.app/api/restaurants', {
+    method: 'POST',
+    headers: { 'x-edit-passcode': passcode, 'x-forwarded-for': '10.2.0.1' },
+    body: JSON.stringify(FULL_BODY)
+  }))
+  const response = await post(GOOD)
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { success: true, data: [{ id: 'v1', restaurant_name: 'Masala Bae' }] })
+  assert.deepEqual(requests.map(rpcName), ['verify_passcode', 'add_visit'])
+  assert.deepEqual(requests[1].body, { p_passcode: GOOD, ...FULL_ARGS })
+  assert.equal((await post('wrong')).status, 401)
+})
+
+test('GET /api/restaurants lists all visits, or one country with country_id', async () => {
+  respond = () => Response.json([{ id: 'v1' }])
+  for (const [query, filter] of [['', null], ['?country_id=c-in', 'eq.c-in']]) {
+    const response = await restaurants.GET(
+      new Request(`https://kjandmort-mobile.vercel.app/api/restaurants${query}`))
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), [{ id: 'v1' }])
+    const request = requests.at(-1)
+    assert.equal(request.method, 'GET')
+    assert.equal(request.headers.get('accept-profile'), 'kjmort')
+    assert.equal(request.url.searchParams.get('country_id'), filter)
+  }
+})
+
+test('the passcode can come from the body', async () => {
   const response = await write('POST', { body: { ...VISIT, passcode: GOOD } })
   assert.equal(response.status, 200)
-  assert.equal(requests[0].body.p_passcode, GOOD)
-  assert.ok(!('passcode' in requests[0].body.p_payload))
+  assert.deepEqual(requests.map(request => request.body.p_passcode), [GOOD, GOOD])
 })
 
-test('an update leaves out optional fields the client did not send', async () => {
+test('a new visit without a date is dated today', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-23T12:00:00Z') })
+  await write('POST', { body: VISIT, passcode: GOOD })
+  assert.deepEqual(requests[1].body, { p_passcode: GOOD, ...EMPTY_ARGS, p_visit_date: '2026-12-23' })
+})
+
+test('an update flags items only when they were sent, and never invents a date', async () => {
   await write('PUT', { body: VISIT, passcode: GOOD })
-  assert.deepEqual(requests[0].body.p_payload, VISIT)
+  assert.deepEqual(requests[1].body, { p_passcode: GOOD, p_id: 'v1', ...EMPTY_ARGS, p_update_items: false })
+
+  await write('PUT', { body: { ...VISIT, items: null }, passcode: GOOD })
+  assert.equal(requests[3].body.p_items, null)
+  assert.equal(requests[3].body.p_update_items, true, 'null clears the stored items')
+})
+
+test('rating is sent as an integer or null', async () => {
+  for (const [rating, expected] of [[4, 4], ['4', 4], [0, null], ['', null], [null, null]]) {
+    await write('POST', { body: { ...VISIT, rating }, passcode: GOOD })
+    assert.equal(requests.at(-1).body.p_rating, expected, JSON.stringify(rating))
+  }
 })
 
 test('invalid visit data gets 400', async () => {
   const bad = [
     { restaurant_name: 'No country' },
     { ...VISIT, latitude: 91 },
+    { ...VISIT, rating: 4.5 },
     { ...VISIT, visit_date: 'yesterday' },
     { ...VISIT, items: ['not an object'] },
     { ...VISIT, google_maps_uri: 'javascript:alert(1)' }
@@ -154,16 +244,38 @@ test('invalid visit data gets 400', async () => {
   for (const body of bad) {
     assert.equal((await write('POST', { body, passcode: GOOD })).status, 400, JSON.stringify(body))
   }
-  assert.equal(requests.length, 0)
+  assert.ok(requests.every(request => rpcName(request) === 'verify_passcode'))
 })
 
-test('a database throttle error becomes 429, even with code P0001', async () => {
-  respond = () => pgError('passcode throttled: too many failed attempts')
-  const response = await write('POST', { body: VISIT, passcode: GOOD })
-  assert.equal(response.status, 429)
-  assert.deepEqual(await response.json(), {
-    error: 'Too many failed attempts. Try again in 15 minutes.', code: 'PASSCODE_THROTTLED'
-  })
+test('a database throttle (SQLSTATE 54000) becomes 429 and stops the write', async () => {
+  respond = () => pgError('passcode_throttled', '54000')
+  for (const method of ['POST', 'PUT', 'DELETE']) {
+    const response = await write(method, { body: VISIT, passcode: GOOD })
+    assert.equal(response.status, 429, method)
+    assert.deepEqual(await response.json(), {
+      error: 'Too many failed attempts. Try again in 15 minutes.', code: 'PASSCODE_THROTTLED'
+    })
+  }
+  assert.ok(requests.every(request => rpcName(request) === 'verify_passcode'))
+})
+
+test('RPC errors map by SQLSTATE or by message', () => {
+  const cases = [
+    [{ code: '54000', message: '' }, 429, 'PASSCODE_THROTTLED'],
+    [{ code: 'P0001', message: 'passcode_throttled' }, 429, 'PASSCODE_THROTTLED'],
+    [{ code: 'P0001', message: 'Too many attempts' }, 429, 'PASSCODE_THROTTLED'],
+    [{ code: 'P0001', message: 'passcode_locked' }, 429, 'PASSCODE_THROTTLED'],
+    [{ code: '28P01', message: '' }, 401, 'INVALID_PASSCODE'],
+    [{ code: '28000', message: '' }, 401, 'INVALID_PASSCODE'],
+    [{ code: 'P0001', message: 'invalid_passcode' }, 401, 'INVALID_PASSCODE'],
+    [{ code: 'P0002', message: '' }, 404, 'NOT_FOUND'],
+    [{ code: 'P0001', message: 'visit_not_found' }, 404, 'NOT_FOUND'],
+    [{ code: '40P01', message: 'deadlock detected', details: 'blocked by process 7' }, 500, 'RPC_FAILED']
+  ]
+  for (const [error, status, code] of cases) {
+    const mapped = mapRpcError(error)
+    assert.deepEqual([mapped.status, mapped.code], [status, code], JSON.stringify(error))
+  }
 })
 
 test('ten wrong passcodes lock an IP for 15 minutes', async t => {
@@ -194,12 +306,14 @@ test('a correct passcode resets the failure count', async () => {
 })
 
 test('writes to a missing visit get 404, and other database errors stay private', async () => {
-  respond = () => Response.json(false)
+  respond = respondToWrite(() => pgError('visit_not_found', 'P0002'))
+  assert.equal((await write('PUT', { body: VISIT, passcode: GOOD })).status, 404)
+  respond = respondToWrite(() => Response.json(false))
   assert.equal((await write('DELETE', { passcode: GOOD })).status, 404)
-  respond = () => Response.json({ id: null, restaurant_name: null })
+  respond = respondToWrite(() => Response.json({ id: null, restaurant_name: null }))
   assert.equal((await write('PUT', { body: VISIT, passcode: GOOD })).status, 404)
 
-  respond = () => pgError('relation "secret_table" is broken', 'XX000')
+  respond = respondToWrite(() => pgError('relation "secret_table" is broken', 'XX000'))
   const response = await write('POST', { body: VISIT, passcode: GOOD })
   assert.equal(response.status, 500)
   assert.ok(!(await response.text()).includes('secret_table'))

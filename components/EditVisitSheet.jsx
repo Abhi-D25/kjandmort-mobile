@@ -17,7 +17,12 @@ export default function EditVisitSheet({ visit, onSave, onClose }) {
     items_devoured: visit.items_devoured || '',
     king_julien_favorite: visit.king_julien_favorite || '',
     mort_favorite: visit.mort_favorite || '',
-    notes: visit.notes || ''
+    notes: visit.notes || '',
+    // Sent back unchanged: update_visit overwrites every column it is given
+    place_id: visit.place_id ?? null,
+    latitude: visit.latitude ?? null,
+    longitude: visit.longitude ?? null,
+    google_maps_uri: visit.google_maps_uri ?? null
   }))
   const [isSaving, setIsSaving] = useState(false)
   const [error, setError] = useState(null)
