@@ -2,207 +2,176 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Custom utilities for mobile optimization */
-@layer utilities {
-  .line-clamp-2 {
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
+@layer base {
+  :root {
+    color-scheme: light;
+
+    /* Bottom sheet snap heights. Full always leaves the top bar visible. */
+    --sheet-peek: calc(120px + env(safe-area-inset-bottom));
+    --sheet-half: 50dvh;
+    --sheet-full: min(88dvh, calc(100dvh - env(safe-area-inset-top) - 64px));
+
+    /* Ink, Paper and Crown gold for components/ui */
+    --background: 38 50% 97%;
+    --foreground: 223 14% 10%;
+    --card: 0 0% 100%;
+    --card-foreground: 223 14% 10%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 223 14% 10%;
+    --primary: 40 82% 50%;
+    --primary-foreground: 223 14% 10%;
+    --secondary: 37 25% 90%;
+    --secondary-foreground: 223 14% 10%;
+    --muted: 37 25% 90%;
+    --muted-foreground: 223 7% 36%;
+    --accent: 37 25% 90%;
+    --accent-foreground: 223 14% 10%;
+    --destructive: 4 71% 38%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 37 18% 80%;
+    --input: 37 18% 80%;
+    --ring: 223 14% 10%;
+    --radius: 0.75rem;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html,
+  body {
+    width: 100%;
+    overflow-x: hidden;
+    overscroll-behavior: none;
+  }
+
+  body {
+    @apply bg-paper font-sans text-body text-ink antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  :focus-visible {
+    outline: 2px solid #16181d;
+    outline-offset: 2px;
+  }
+
+  button {
+    touch-action: manipulation;
+  }
+
+  [type='search']::-webkit-search-cancel-button {
+    display: none;
   }
 }
 
-body {
-    margin: 0;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Roboto",
-        "Oxygen", "Ubuntu", "Cantarell", "Fira Sans", "Droid Sans",
-        "Helvetica Neue", sans-serif;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-    /* Mobile-friendly improvements */
-    -webkit-tap-highlight-color: transparent;
-    -webkit-touch-callout: none;
-    -webkit-user-select: none;
-    -khtml-user-select: none;
-    -moz-user-select: none;
-    -ms-user-select: none;
-    user-select: none;
+/* Map */
+.map-surface {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: none;
 }
 
-/* Allow text selection for specific elements */
-input, textarea, [contenteditable] {
-    -webkit-user-select: text;
-    -khtml-user-select: text;
-    -moz-user-select: text;
-    -ms-user-select: text;
-    user-select: text;
+.map-country {
+  stroke: #d6cfc4;
+  stroke-width: 0.6px;
+  vector-effect: non-scaling-stroke;
+  /* A new visit steps the fill up one shade */
+  transition: fill 350ms ease-out;
 }
 
-code {
-    font-family: source-code-pro, Menlo, Monaco, Consolas, "Courier New",
-        monospace;
+.map-country[data-code] {
+  cursor: pointer;
 }
 
-.App {
-    text-align: center;
+@media (hover: hover) {
+  .map-country[data-code]:hover {
+    stroke: #16181d;
+  }
 }
 
-.App-logo {
-    height: 40vmin;
-    pointer-events: none;
+.map-outline {
+  stroke: #16181d;
+  stroke-width: 1.5px;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-    .App-logo {
-        animation: App-logo-spin infinite 20s linear;
-    }
+.stamp-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: stamp-pulse 350ms ease-in-out both;
 }
 
-.App-header {
-    background-color: #0f0f10;
-    min-height: 100vh;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    font-size: calc(10px + 2vmin);
-    color: white;
+@keyframes stamp-pulse {
+  50% {
+    transform: scale(1.04);
+  }
 }
 
-.App-link {
-    color: #61dafb;
+/* Bottom sheet: a slight spring at Peek and Half, no bounce at Full */
+[data-sheet-drag] {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
-@keyframes App-logo-spin {
-    from {
-        transform: rotate(0deg);
-    }
-    to {
-        transform: rotate(360deg);
-    }
+.sheet-motion {
+  transition: transform 280ms cubic-bezier(0.34, 1.2, 0.64, 1);
 }
 
-/* Mobile-friendly improvements */
-@media (max-width: 768px) {
-    /* Improve touch targets */
-    button, [role="button"], input[type="button"], input[type="submit"], input[type="reset"] {
-        min-height: 44px;
-        min-width: 44px;
-    }
-    
-    /* Improve form elements */
-    input, select, textarea {
-        font-size: 16px; /* Prevents zoom on iOS */
-    }
-    
-    /* Better spacing for mobile */
-    .space-y-4 > * + * {
-        margin-top: 1rem;
-    }
-    
-    .space-y-6 > * + * {
-        margin-top: 1.5rem;
-    }
+.sheet-motion[data-snap='full'] {
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* Touch-friendly interactions */
-.touch-manipulation {
-    touch-action: manipulation;
+.sheet-enter {
+  animation: sheet-enter 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-/* Prevent horizontal scroll on mobile */
-html, body {
-    overflow-x: hidden;
-    width: 100%;
+@keyframes sheet-enter {
+  from {
+    transform: translateY(100%);
+  }
 }
 
-/* Improve map interactions on mobile */
-.react-simple-maps__geography {
-    touch-action: manipulation;
+.fade-in {
+  animation: fade-in 120ms ease-out both;
 }
 
-/* Better mobile scrolling */
-.scroll-area {
-    -webkit-overflow-scrolling: touch;
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
 }
 
-@layer base {
-  :root {
-        --background: 0 0% 100%;
-        --foreground: 222.2 84% 4.9%;
-        --card: 0 0% 100%;
-        --card-foreground: 222.2 84% 4.9%;
-        --popover: 0 0% 100%;
-        --popover-foreground: 222.2 84% 4.9%;
-        --primary: 222.2 47.4% 11.2%;
-        --primary-foreground: 210 40% 98%;
-        --secondary: 210 40% 96.1%;
-        --secondary-foreground: 222.2 47.4% 11.2%;
-        --muted: 210 40% 96.1%;
-        --muted-foreground: 215.4 16.3% 46.9%;
-        --accent: 210 40% 96.1%;
-        --accent-foreground: 222.2 47.4% 11.2%;
-        --destructive: 0 84.2% 60.2%;
-        --destructive-foreground: 210 40% 98%;
-        --border: 214.3 31.8% 91.4%;
-        --input: 214.3 31.8% 91.4%;
-        --ring: 222.2 84% 4.9%;
-        --chart-1: 12 76% 61%;
-        --chart-2: 173 58% 39%;
-        --chart-3: 197 37% 24%;
-        --chart-4: 43 74% 66%;
-        --chart-5: 27 87% 67%;
-        --radius: 0.5rem;
-        --sidebar-background: 0 0% 98%;
-        --sidebar-foreground: 240 5.3% 26.1%;
-        --sidebar-primary: 240 5.9% 10%;
-        --sidebar-primary-foreground: 0 0% 98%;
-        --sidebar-accent: 240 4.8% 95.9%;
-        --sidebar-accent-foreground: 240 5.9% 10%;
-        --sidebar-border: 220 13% 91%;
-        --sidebar-ring: 217.2 91.2% 59.8%;
-    }
-  .dark {
-        --background: 222.2 84% 4.9%;
-        --foreground: 210 40% 98%;
-        --card: 222.2 84% 4.9%;
-        --card-foreground: 210 40% 98%;
-        --popover: 222.2 84% 4.9%;
-        --popover-foreground: 210 40% 98%;
-        --primary: 210 40% 98%;
-        --primary-foreground: 222.2 47.4% 11.2%;
-        --secondary: 217.2 32.6% 17.5%;
-        --secondary-foreground: 210 40% 98%;
-        --muted: 217.2 32.6% 17.5%;
-        --muted-foreground: 215 20.2% 65.1%;
-        --accent: 217.2 32.6% 17.5%;
-        --accent-foreground: 210 40% 98%;
-        --destructive: 0 62.8% 30.6%;
-        --destructive-foreground: 210 40% 98%;
-        --border: 217.2 32.6% 17.5%;
-        --input: 217.2 32.6% 17.5%;
-        --ring: 212.7 26.8% 83.9%;
-        --chart-1: 220 70% 50%;
-        --chart-2: 160 60% 45%;
-        --chart-3: 30 80% 55%;
-        --chart-4: 280 65% 60%;
-        --chart-5: 340 75% 55%;
-        --sidebar-background: 240 5.9% 10%;
-        --sidebar-foreground: 240 4.8% 95.9%;
-        --sidebar-primary: 224.3 76.3% 48%;
-        --sidebar-primary-foreground: 0 0% 100%;
-        --sidebar-accent: 240 3.7% 15.9%;
-        --sidebar-accent-foreground: 240 4.8% 95.9%;
-        --sidebar-border: 240 3.7% 15.9%;
-        --sidebar-ring: 217.2 91.2% 59.8%;
-    }
+.skeleton {
+  background: linear-gradient(90deg, #ece7df 25%, #f6f2eb 50%, #ece7df 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s linear infinite;
 }
 
-@layer base {
-  * {
-    @apply border-border;
-    }
-  body {
-    @apply bg-background text-foreground;
-    }
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+
+/* Crossfades only: nothing slides, scales or flies */
+@media (prefers-reduced-motion: reduce) {
+  .sheet-motion {
+    transition: none;
+  }
+
+  .sheet-enter {
+    animation: fade-in 120ms ease-out both;
+  }
+
+  .stamp-pulse,
+  .skeleton,
+  .animate-spin {
+    animation: none;
+  }
 }

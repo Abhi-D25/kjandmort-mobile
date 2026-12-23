@@ -1,249 +1,254 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
-import { ComposableMap, Geographies, Geography, ZoomableGroup } from 'react-simple-maps'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ComposableMap, ZoomableGroup } from 'react-simple-maps'
 import { feature as topoFeature } from 'topojson-client'
-import { geoArea, geoBounds, geoCentroid } from 'd3-geo'
-import { Plus, Minus, RotateCcw } from 'lucide-react'
-import { colorForCount } from '@/lib/color'
+import { geoDistance, geoMercator, geoPath } from 'd3-geo'
+import { loadWorldTopoJson } from '@/lib/geo-cache'
 import { buildCountryNameIndex, matchGeoToCountry } from '@/lib/country-codes'
-import CountryPopup from './CountryPopup'
-import MapSearch from './MapSearch'
+import { heatFill, plural, prefersReducedMotion, secondaryButton } from './shared'
 
-// Hosted locally (committed to public/) so the map works offline and never
-// depends on a CDN. 50m resolution so microstates like Singapore, Malta and
-// Monaco exist as clickable shapes at all.
-const GEO_URL = '/geo/countries-50m.json'
-
-const INITIAL_POSITION = { coordinates: [15, 10], zoom: 1 }
-const MIN_ZOOM = 1
+// Corners of the inhabited world: Antarctica is out of frame
+const INHABITED_BOUNDS = { type: 'MultiPoint', coordinates: [[-169, -56], [179, 78]] }
 const MAX_ZOOM = 24
+const FLIGHT_MS = 400
+const EARTH_RADIUS_METERS = 6371000
 
-const HIGHLIGHT_FILL = '#F59E0B' // amber-500, deliberately outside the purple heat scale
-const HIGHLIGHT_STROKE = '#B45309' // amber-700
+// Space covered by the top bar and by the sheet at Peek
+const TOP_INSET = 72
+const PEEK_INSET = 136
 
-function clampZoom(zoom) {
-  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom))
+const allowZoomEvent = event => !event.button
+const easeInOut = t => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2)
+
+// A country's largest polygon, so overseas territories (France, US) do not
+// wreck the framing.
+function mainPolygon(feature, path) {
+  if (feature.geometry.type !== 'MultiPolygon') return feature
+  return feature.geometry.coordinates
+    .map(coordinates => ({ type: 'Polygon', coordinates }))
+    .reduce((largest, part) => (path.area(part) > path.area(largest) ? part : largest))
 }
 
-// Centroid + zoom that frame a country nicely. Uses the country's largest
-// polygon so overseas territories (France, US) don't wreck the framing.
-function framingForFeature(geoFeature) {
-  let target = geoFeature
-  if (geoFeature.geometry?.type === 'MultiPolygon') {
-    let best = null
-    let bestArea = -1
-    for (const coordinates of geoFeature.geometry.coordinates) {
-      const part = { type: 'Feature', geometry: { type: 'Polygon', coordinates } }
-      const area = geoArea(part)
-      if (area > bestArea) {
-        bestArea = area
-        best = part
-      }
-    }
-    if (best) target = best
-  }
+// Imperative handle: focusCountry(code, { sheetHeight, pulse }) and resetView()
+const MapView = forwardRef(function MapView(
+  { countries, isLoading, selectedCode, onCountryTap, onBackgroundTap, onMovedChange, onViewportChange },
+  ref
+) {
+  const containerRef = useRef(null)
+  const [size, setSize] = useState(null)
+  const [features, setFeatures] = useState(null)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const [stamp, setStamp] = useState(null)
 
-  const [[minLon, minLat], [maxLon, maxLat]] = geoBounds(target)
-  // Antimeridian-crossing bounds come back with minLon > maxLon
-  const lonSpan = minLon > maxLon ? 360 - minLon + maxLon : maxLon - minLon
-  const latSpan = maxLat - minLat
-  const zoom = clampZoom(0.3 * Math.min(360 / Math.max(lonSpan, 0.05), 180 / Math.max(latSpan, 0.05)))
-  return { coordinates: geoCentroid(target), zoom }
-}
-
-export default function MapView({ countriesData = [], maxVisitCount, onDataRefresh, isLoading }) {
-  const [position, setPosition] = useState(INITIAL_POSITION)
-  const [highlighted, setHighlighted] = useState(null) // country record from search
-  const [geoFeatures, setGeoFeatures] = useState(null)
-  const [popupData, setPopupData] = useState({
-    isOpen: false,
-    countryName: '',
-    countryData: null,
-    restaurants: []
-  })
-
-  // Load the topojson once and convert to GeoJSON features; also reused for
-  // search zoom-to framing.
-  useEffect(() => {
-    let cancelled = false
-    fetch(GEO_URL)
-      .then(res => res.json())
-      .then(topology => {
-        if (cancelled) return
-        setGeoFeatures(topoFeature(topology, topology.objects.countries).features)
-      })
-      .catch(error => console.error('Failed to load map data:', error))
-    return () => { cancelled = true }
+  useLayoutEffect(() => {
+    const element = containerRef.current
+    const measure = () => setSize({ width: element.clientWidth, height: element.clientHeight })
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
   }, [])
 
-  const countryNameIndex = useMemo(() => buildCountryNameIndex(countriesData), [countriesData])
+  useEffect(() => {
+    let cancelled = false
+    setLoadFailed(false)
+    loadWorldTopoJson()
+      .then(topology => {
+        if (!cancelled) setFeatures(topoFeature(topology, topology.objects.countries).features)
+      })
+      .catch(error => {
+        console.error('Failed to load map data:', error)
+        if (!cancelled) setLoadFailed(true)
+      })
+    return () => { cancelled = true }
+  }, [attempt])
 
-  const openCountryPopup = async (geoName, country) => {
-    try {
-      const response = await fetch(`/api/country?code=${country.country_code}`)
-      if (!response.ok) throw new Error(`Failed to fetch country details: ${response.status}`)
-      const fullCountryData = await response.json()
-      setPopupData({
-        isOpen: true,
-        countryName: fullCountryData.name || geoName,
-        countryData: fullCountryData,
-        restaurants: fullCountryData.restaurants || []
-      })
-    } catch (error) {
-      console.error('Error fetching country details:', error)
-      setPopupData({
-        isOpen: true,
-        countryName: geoName,
-        countryData: { name: geoName, cuisine_style: 'Local', visit_count: 0, id: null },
-        restaurants: []
-      })
+  const { width = 0, height = 0 } = size || {}
+  const { projection, path } = useMemo(() => {
+    if (!width || !height) return {}
+    const projection = geoMercator().fitExtent(
+      [[8, TOP_INSET], [width - 8, Math.max(TOP_INSET + 40, height - PEEK_INSET)]],
+      INHABITED_BOUNDS
+    )
+    return { projection, path: geoPath(projection) }
+  }, [width, height])
+
+  const home = useMemo(
+    () => projection && { coordinates: projection.invert([width / 2, height / 2]), zoom: 1 },
+    [projection, width, height]
+  )
+
+  // null means the home view, so a resize while at home stays at home
+  const [position, setPosition] = useState(null)
+  const view = position || home
+
+  const shapes = useMemo(() => {
+    if (!features || !path) return []
+    const index = buildCountryNameIndex(countries)
+    return features.map((feature, key) => ({
+      key,
+      feature,
+      name: feature.properties.name,
+      d: path(feature),
+      country: matchGeoToCountry(feature.properties.name, index)
+    }))
+  }, [features, path, countries])
+
+  // Memoized so a pan or flight only moves the group, not 240 paths
+  const countryLayer = useMemo(() => shapes.map(({ key, d, name, country }) => (
+    <path
+      key={key}
+      d={d}
+      className="map-country"
+      data-code={country?.country_code}
+      style={{ fill: heatFill(country?.visit_count || 0) }}
+    >
+      <title>{country?.name || name}</title>
+    </path>
+  )), [shapes])
+
+  const animationRef = useRef(null)
+  const cancelFlight = useCallback(() => cancelAnimationFrame(animationRef.current), [])
+  useEffect(() => cancelFlight, [cancelFlight])
+
+  const handleMoveEnd = useCallback(({ coordinates, zoom }) => setPosition({ coordinates, zoom }), [])
+
+  // Glides the pan and zoom together. target is { x, y, k }, or null for home.
+  const flyTo = (target, onArrive) => {
+    cancelFlight()
+    const arrive = () => {
+      setPosition(target ? toPosition(target) : null)
+      onArrive?.()
     }
-  }
-
-  const handleGeographyClick = (geo) => {
-    const geoName = geo.properties.name
-    const country = matchGeoToCountry(geoName, countryNameIndex)
-    if (!country) {
-      console.warn(`No tracked country for map region: ${geoName}`)
+    if (prefersReducedMotion()) {
+      containerRef.current.animate([{ opacity: 0.3 }, { opacity: 1 }], 200)
+      arrive()
       return
     }
-    openCountryPopup(geoName, country)
-  }
-
-  const closePopup = () => {
-    setPopupData({ isOpen: false, countryName: '', countryData: null, restaurants: [] })
-  }
-
-  const handleSearchSelect = (country) => {
-    setHighlighted(country)
-    const geoFeature = (geoFeatures || []).find(
-      f => matchGeoToCountry(f.properties.name, countryNameIndex)?.country_code === country.country_code
-    )
-    if (geoFeature) {
-      setPosition(framingForFeature(geoFeature))
+    const from = toTransform(view)
+    const to = target || { x: 0, y: 0, k: 1 }
+    const startedAt = performance.now()
+    const step = now => {
+      const progress = Math.min(1, Math.max(0, (now - startedAt) / FLIGHT_MS))
+      if (progress === 1) return arrive()
+      const eased = easeInOut(progress)
+      const mix = key => from[key] + (to[key] - from[key]) * eased
+      setPosition(toPosition({ x: mix('x'), y: mix('y'), k: mix('k') }))
+      animationRef.current = requestAnimationFrame(step)
     }
+    animationRef.current = requestAnimationFrame(step)
   }
 
-  const handleSearchClear = () => setHighlighted(null)
+  const toTransform = ({ coordinates, zoom }) => {
+    const [x, y] = projection(coordinates)
+    return { x: width / 2 - x * zoom, y: height / 2 - y * zoom, k: zoom }
+  }
+  const toPosition = ({ x, y, k }) => ({
+    coordinates: projection.invert([(width / 2 - x) / k, (height / 2 - y) / k]),
+    zoom: k
+  })
 
-  const zoomBy = (factor) => {
-    setPosition(pos => ({ ...pos, zoom: clampZoom(pos.zoom * factor) }))
+  useImperativeHandle(ref, () => ({
+    resetView: () => flyTo(null),
+    focusCountry(code, { sheetHeight = PEEK_INSET, pulse = false } = {}) {
+      const shape = shapes.find(({ country }) => country?.country_code === code)
+      if (!shape) return
+      const [[left, top], [right, bottom]] = path.bounds(mainPolygon(shape.feature, path))
+      const visibleHeight = Math.max(80, height - TOP_INSET - sheetHeight)
+      const zoom = Math.min((width * 0.55) / (right - left), (visibleHeight * 0.6) / (bottom - top))
+      const k = Math.min(MAX_ZOOM, Math.max(1, zoom))
+      setStamp(null)
+      flyTo(
+        {
+          k,
+          x: width / 2 - (k * (left + right)) / 2,
+          y: TOP_INSET + visibleHeight / 2 - (k * (top + bottom)) / 2
+        },
+        () => { if (pulse && !prefersReducedMotion()) setStamp(code) }
+      )
+    }
+  }))
+
+  const isMoved = Boolean(home && position && (
+    Math.abs(position.zoom - 1) > 0.01 ||
+    Math.hypot(...projection(position.coordinates).map((value, axis) => value - [width, height][axis] / 2)) > 2
+  ))
+  useEffect(() => { onMovedChange?.(isMoved) }, [isMoved, onMovedChange])
+
+  useEffect(() => {
+    if (!view || !onViewportChange) return
+    const [lng, lat] = view.coordinates
+    const edge = projection.invert([
+      width / 2 + (projection(view.coordinates)[0] - width / 2) + width / 2 / view.zoom,
+      projection(view.coordinates)[1]
+    ])
+    onViewportChange({ lat, lng, radius: geoDistance(view.coordinates, edge) * EARTH_RADIUS_METERS })
+  }, [view, projection, width, onViewportChange])
+
+  const handleClick = event => {
+    const code = event.target.closest?.('[data-code]')?.dataset.code
+    if (code) onCountryTap(code)
+    else onBackgroundTap?.()
   }
 
-  const resetView = () => {
-    setPosition(INITIAL_POSITION)
-    setHighlighted(null)
-  }
-
-  if (isLoading) {
-    return (
-      <div className="flex items-center justify-center h-full min-h-[400px]">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-16 w-16 md:h-32 md:w-32 border-b-2 border-purple-600 mx-auto mb-4"></div>
-          <p className="text-gray-600 text-sm md:text-base">Loading map...</p>
-        </div>
-      </div>
-    )
-  }
-
-  const strokeWidth = 0.5 / Math.sqrt(position.zoom)
+  const outlineFor = code => shapes.find(({ country }) => country?.country_code === code)
+  const selected = selectedCode && outlineFor(selectedCode)
+  const stamped = stamp && outlineFor(stamp)
+  const visitedCount = countries.filter(country => country.visit_count > 0).length
 
   return (
-    <>
-      <div className="w-full h-full bg-blue-50 relative">
-        <MapSearch
-          countriesData={countriesData}
-          selectedCountry={highlighted}
-          onSelect={handleSearchSelect}
-          onClear={handleSearchClear}
-        />
-
-        {/* Zoom controls */}
-        <div className="absolute bottom-4 right-3 z-10 flex flex-col gap-1.5">
-          <button
-            onClick={() => zoomBy(1.6)}
-            className="w-9 h-9 rounded-lg bg-white/95 backdrop-blur-sm border shadow-md flex items-center justify-center text-gray-700 hover:bg-purple-50 active:bg-purple-100 transition-colors"
-            aria-label="Zoom in"
-          >
-            <Plus className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() => zoomBy(1 / 1.6)}
-            className="w-9 h-9 rounded-lg bg-white/95 backdrop-blur-sm border shadow-md flex items-center justify-center text-gray-700 hover:bg-purple-50 active:bg-purple-100 transition-colors"
-            aria-label="Zoom out"
-          >
-            <Minus className="w-4 h-4" />
-          </button>
-          <button
-            onClick={resetView}
-            className="w-9 h-9 rounded-lg bg-white/95 backdrop-blur-sm border shadow-md flex items-center justify-center text-gray-700 hover:bg-purple-50 active:bg-purple-100 transition-colors"
-            aria-label="Reset view"
-          >
-            <RotateCcw className="w-4 h-4" />
-          </button>
-        </div>
-
+    <div ref={containerRef} className="map-surface absolute inset-x-0 top-0 h-[100dvh]">
+      {view && features && !isLoading && (
         <ComposableMap
-          projection="geoMercator"
-          projectionConfig={{ scale: 120, center: [0, 0] }}
-          width={800}
-          height={600}
-          style={{ width: '100%', height: '100%', cursor: 'pointer', minHeight: '400px' }}
+          projection={projection}
+          width={width}
+          height={height}
+          onClick={handleClick}
+          role="img"
+          aria-label={`World map, ${plural(visitedCount, 'country', 'countries')} visited. Use the list below to browse countries.`}
+          className="fade-in block h-full w-full"
         >
           <ZoomableGroup
-            center={position.coordinates}
-            zoom={position.zoom}
-            minZoom={MIN_ZOOM}
+            key={`${width}x${height}`}
+            center={view.coordinates}
+            zoom={view.zoom}
+            minZoom={1}
             maxZoom={MAX_ZOOM}
-            onMoveEnd={({ coordinates, zoom }) => setPosition({ coordinates, zoom })}
+            translateExtent={[[-width * 0.3, -height * 0.3], [width * 1.3, height * 1.3]]}
+            filterZoomEvent={allowZoomEvent}
+            onMoveStart={cancelFlight}
+            onMoveEnd={handleMoveEnd}
           >
-            {geoFeatures && (
-              <Geographies geography={geoFeatures}>
-                {({ geographies }) =>
-                  geographies.map((geo) => {
-                    const country = matchGeoToCountry(geo.properties.name, countryNameIndex)
-                    const visitCount = country?.visit_count || 0
-                    const isHighlighted = !!highlighted && country?.country_code === highlighted.country_code
-                    const fillColor = isHighlighted
-                      ? HIGHLIGHT_FILL
-                      : colorForCount(visitCount, maxVisitCount)
-
-                    return (
-                      <Geography
-                        key={geo.rsmKey}
-                        geography={geo}
-                        fill={fillColor}
-                        stroke={isHighlighted ? HIGHLIGHT_STROKE : '#666'}
-                        strokeWidth={isHighlighted ? strokeWidth * 2 : strokeWidth}
-                        onClick={() => handleGeographyClick(geo)}
-                        style={{
-                          default: { outline: 'none', cursor: 'pointer' },
-                          hover: {
-                            fill: isHighlighted ? HIGHLIGHT_FILL : (visitCount > 0 ? '#7C3AED' : '#E9D5FF'),
-                            outline: 'none',
-                            cursor: 'pointer'
-                          },
-                          pressed: { fill: '#7C3AED', outline: 'none', cursor: 'pointer' }
-                        }}
-                      />
-                    )
-                  })
-                }
-              </Geographies>
+            {countryLayer}
+            {selected && <path d={selected.d} fill="none" className="map-outline fade-in" />}
+            {stamped && (
+              <path
+                d={stamped.d}
+                style={{ fill: heatFill(stamped.country.visit_count) }}
+                className="map-outline stamp-pulse"
+                onAnimationEnd={() => setStamp(null)}
+              />
             )}
           </ZoomableGroup>
         </ComposableMap>
-      </div>
+      )}
 
-      <CountryPopup
-        isOpen={popupData.isOpen}
-        onClose={closePopup}
-        countryName={popupData.countryName}
-        countryData={popupData.countryData}
-        restaurants={popupData.restaurants}
-        onDataRefresh={onDataRefresh}
-      />
-    </>
+      {(!features || isLoading) && !loadFailed && (
+        <div role="status" aria-label="Loading map" className="skeleton h-full w-full" />
+      )}
+
+      {loadFailed && (
+        <div className="absolute inset-x-4 top-1/4 flex flex-col items-center gap-3 text-center">
+          <p>The map did not load. Check your connection and try again.</p>
+          <button type="button" onClick={() => setAttempt(count => count + 1)} className={secondaryButton}>
+            Reload map
+          </button>
+        </div>
+      )}
+    </div>
   )
-}
+})
+
+export default MapView

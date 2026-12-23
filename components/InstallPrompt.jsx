@@ -1,138 +1,76 @@
 'use client'
 
-import { useState, useEffect } from 'react'
-import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
-import { Download, X, Smartphone } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { X } from 'lucide-react'
+import { iconButton, primaryButton } from './shared'
 
+const DISMISSED_KEY = 'pwa-install-dismissed'
+const DISMISS_FOR_MS = 7 * 24 * 60 * 60 * 1000
+
+function wasDismissedRecently() {
+  try {
+    return Date.now() - Number(localStorage.getItem(DISMISSED_KEY)) < DISMISS_FOR_MS
+  } catch {
+    return false
+  }
+}
+
+// A normal block in the page's top stack, not a fixed overlay, so it pushes
+// "Reset view" down instead of covering it.
 export default function InstallPrompt() {
-  const [deferredPrompt, setDeferredPrompt] = useState(null)
-  const [showPrompt, setShowPrompt] = useState(false)
-  const [isIOS, setIsIOS] = useState(false)
-  const [isStandalone, setIsStandalone] = useState(false)
-  const [dismissed, setDismissed] = useState(false)
+  const [installEvent, setInstallEvent] = useState(null)
+  const [showIosHint, setShowIosHint] = useState(false)
 
   useEffect(() => {
-    // Check if already installed
-    const isInStandaloneMode = window.matchMedia('(display-mode: standalone)').matches ||
-      window.navigator.standalone ||
-      document.referrer.includes('android-app://');
-    
-    setIsStandalone(isInStandaloneMode)
+    const isInstalled =
+      window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone
+    if (isInstalled || wasDismissedRecently()) return
 
-    // Check if dismissed before
-    const isDismissed = localStorage.getItem('pwa-install-dismissed')
-    if (isDismissed) {
-      const dismissedTime = parseInt(isDismissed)
-      // Show again after 7 days
-      if (Date.now() - dismissedTime < 7 * 24 * 60 * 60 * 1000) {
-        setDismissed(true)
-      }
+    const handleBeforeInstall = event => {
+      event.preventDefault()
+      setInstallEvent(event)
     }
-
-    // Check if iOS
-    const isIOSDevice = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream
-    setIsIOS(isIOSDevice)
-
-    // Listen for beforeinstallprompt event (Chrome, Edge, etc.)
-    const handleBeforeInstall = (e) => {
-      e.preventDefault()
-      setDeferredPrompt(e)
-      setShowPrompt(true)
-    }
-
     window.addEventListener('beforeinstallprompt', handleBeforeInstall)
 
-    // Show iOS prompt after a delay if not installed
-    if (isIOSDevice && !isInStandaloneMode && !isDismissed) {
-      setTimeout(() => {
-        setShowPrompt(true)
-      }, 3000)
-    }
+    // iOS has no install event, so explain the manual step instead
+    const isIos = /iPad|iPhone|iPod/.test(navigator.userAgent)
+    const timer = isIos ? setTimeout(() => setShowIosHint(true), 3000) : null
 
     return () => {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstall)
+      clearTimeout(timer)
     }
   }, [])
 
-  const handleInstall = async () => {
-    if (!deferredPrompt) return
-
-    deferredPrompt.prompt()
-    const { outcome } = await deferredPrompt.userChoice
-    
-    if (outcome === 'accepted') {
-      setShowPrompt(false)
+  const dismiss = () => {
+    try {
+      localStorage.setItem(DISMISSED_KEY, String(Date.now()))
+    } catch {
+      // Storage blocked: the banner may show again next visit
     }
-    setDeferredPrompt(null)
+    setInstallEvent(null)
+    setShowIosHint(false)
   }
 
-  const handleDismiss = () => {
-    localStorage.setItem('pwa-install-dismissed', Date.now().toString())
-    setDismissed(true)
-    setShowPrompt(false)
+  const install = async () => {
+    installEvent.prompt()
+    await installEvent.userChoice
+    setInstallEvent(null)
   }
 
-  // Don't show if already installed, dismissed, or no prompt available
-  if (isStandalone || dismissed || !showPrompt) {
-    return null
-  }
+  if (!installEvent && !showIosHint) return null
 
   return (
-    <div className="fixed bottom-4 left-4 right-4 z-50 animate-in slide-in-from-bottom-4 duration-300">
-      <Card className="bg-gradient-to-r from-purple-600 to-pink-600 border-0 shadow-2xl">
-        <CardContent className="p-4">
-          <div className="flex items-start gap-3">
-            <div className="bg-white/20 rounded-full p-2 flex-shrink-0">
-              <Smartphone className="w-6 h-6 text-white" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <h3 className="text-white font-semibold text-sm mb-1">
-                Install Cuisine Tour App
-              </h3>
-              {isIOS ? (
-                <p className="text-white/90 text-xs mb-3">
-                  Tap <span className="inline-flex items-center bg-white/20 px-1 rounded mx-1">
-                    <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
-                      <path d="M15 8a3 3 0 10-2.977-2.63l-4.94 2.47a3 3 0 100 4.319l4.94 2.47a3 3 0 10.895-1.789l-4.94-2.47a3.027 3.027 0 000-.74l4.94-2.47C13.456 7.68 14.19 8 15 8z" />
-                    </svg>
-                  </span> then "Add to Home Screen"
-                </p>
-              ) : (
-                <p className="text-white/90 text-xs mb-3">
-                  Get quick access from your home screen with offline support!
-                </p>
-              )}
-              <div className="flex gap-2">
-                {!isIOS && deferredPrompt && (
-                  <Button
-                    size="sm"
-                    onClick={handleInstall}
-                    className="bg-white text-purple-700 hover:bg-white/90 text-xs h-8"
-                  >
-                    <Download className="w-3 h-3 mr-1" />
-                    Install Now
-                  </Button>
-                )}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={handleDismiss}
-                  className="text-white/90 hover:text-white hover:bg-white/20 text-xs h-8"
-                >
-                  Maybe Later
-                </Button>
-              </div>
-            </div>
-            <button
-              onClick={handleDismiss}
-              className="text-white/70 hover:text-white p-1 -mt-1 -mr-1"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </CardContent>
-      </Card>
-    </div>
+    <aside aria-label="Install the app" className="fade-in pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-card border border-coast bg-white pl-3 shadow-sm">
+      <p className="flex-1 py-1.5 text-meta">
+        {installEvent ? 'Keep the tour on your home screen.' : 'Tap Share, then "Add to Home Screen".'}
+      </p>
+      {installEvent && (
+        <button type="button" onClick={install} className={primaryButton}>Install</button>
+      )}
+      <button type="button" onClick={dismiss} aria-label="Dismiss install banner" className={iconButton}>
+        <X aria-hidden="true" className="h-5 w-5" />
+      </button>
+    </aside>
   )
 }
