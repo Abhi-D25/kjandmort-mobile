@@ -1,122 +1,38 @@
-import { NextResponse } from 'next/server'
-import { updateRestaurantVisit, deleteRestaurantVisit } from '../../../../lib/supabase.js'
-import { sanitizeItems } from '../../../../lib/items.js'
+import { applyCors } from '../../../../lib/cors.js'
+import {
+  buildVisitPayload,
+  deleteVisit,
+  errorResponse,
+  readJsonBody,
+  updateVisit,
+  withPasscode
+} from '../../../../lib/kjmort-rpc.js'
 
-// Helper function to handle CORS
-function handleCORS(response) {
-  response.headers.set('Access-Control-Allow-Origin', process.env.CORS_ORIGINS || '*')
-  response.headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
-  response.headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization')
-  response.headers.set('Access-Control-Allow-Credentials', 'true')
-  return response
-}
+export const dynamic = 'force-dynamic'
 
-// OPTIONS handler for CORS
-export async function OPTIONS() {
-  return handleCORS(new NextResponse(null, { status: 200 }))
+export async function OPTIONS(request) {
+  return applyCors(new Response(null, { status: 204 }), request)
 }
 
 // PUT /api/visit/[id] - Update an existing restaurant visit
 export async function PUT(request, { params }) {
   try {
-    const { id } = params
-    
-    if (!id) {
-      return handleCORS(NextResponse.json(
-        { error: "Visit ID is required" }, 
-        { status: 400 }
-      ))
-    }
-
-    const body = await request.json()
-    
-    // Validate required fields
-    const {
-      country_id,
-      restaurant_name,
-      location,
-      items,
-      items_devoured,
-      king_julien_favorite,
-      mort_favorite,
-      rating,
-      is_fusion,
-      fusion_country_id,
-      visit_date
-    } = body
-
-    if (!country_id || !restaurant_name || !location) {
-      return handleCORS(NextResponse.json(
-        { error: "Missing required fields: country_id, restaurant_name, location" },
-        { status: 400 }
-      ))
-    }
-
-    let cleanedItems
-    try {
-      cleanedItems = sanitizeItems(items)
-    } catch (error) {
-      return handleCORS(NextResponse.json({ error: error.message }, { status: 400 }))
-    }
-
-    // Prepare visit data. `items` is included whenever the request carried the
-    // field (even if now empty) so clearing all items persists as null.
-    const visitData = {
-      country_id,
-      restaurant_name,
-      location,
-      ...(items !== undefined && { items: cleanedItems }),
-      items_devoured: items_devoured || '',
-      king_julien_favorite: king_julien_favorite || null,
-      mort_favorite: mort_favorite || null,
-      rating: rating || null,
-      is_fusion: is_fusion || false,
-      fusion_country_id: fusion_country_id || null,
-      visit_date: visit_date || new Date().toISOString().split('T')[0]
-    }
-
-    console.log(`🔄 Updating visit ${id} with data:`, visitData)
-
-    const result = await updateRestaurantVisit(id, visitData)
-    
-    console.log('✅ Visit updated successfully:', result)
-    
-    return handleCORS(NextResponse.json(result))
-    
+    const body = await readJsonBody(request)
+    const row = await withPasscode(request, body, passcode =>
+      updateVisit(passcode, params.id, buildVisitPayload(body)))
+    return applyCors(Response.json({ success: true, data: [row] }), request)
   } catch (error) {
-    console.error('💥 Update visit error:', error)
-    return handleCORS(NextResponse.json(
-      { error: error.message || "Failed to update visit" }, 
-      { status: 500 }
-    ))
+    return applyCors(errorResponse(error, 'Failed to update visit'), request)
   }
 }
 
 // DELETE /api/visit/[id] - Delete a restaurant visit
 export async function DELETE(request, { params }) {
   try {
-    const { id } = params
-    
-    if (!id) {
-      return handleCORS(NextResponse.json(
-        { error: "Visit ID is required" }, 
-        { status: 400 }
-      ))
-    }
-
-    console.log(`🗑️ Deleting visit ${id}`)
-
-    const result = await deleteRestaurantVisit(id)
-    
-    console.log('✅ Visit deleted successfully:', result)
-    
-    return handleCORS(NextResponse.json(result))
-    
+    const body = await readJsonBody(request)
+    await withPasscode(request, body, passcode => deleteVisit(passcode, params.id))
+    return applyCors(Response.json({ success: true }), request)
   } catch (error) {
-    console.error('💥 Delete visit error:', error)
-    return handleCORS(NextResponse.json(
-      { error: error.message || "Failed to delete visit" }, 
-      { status: 500 }
-    ))
+    return applyCors(errorResponse(error, 'Failed to delete visit'), request)
   }
 }
