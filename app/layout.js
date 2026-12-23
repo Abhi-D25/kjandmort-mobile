@@ -1,9 +1,19 @@
 import './globals.css'
-import { Inter } from 'next/font/google'
+import { Fraunces, Inter } from 'next/font/google'
 import PWAUpdater from '@/components/PWAUpdater'
 import { Toaster } from '@/components/ui/toaster'
 
-const inter = Inter({ subsets: ['latin'] })
+const fraunces = Fraunces({
+  subsets: ['latin'],
+  weight: ['600'],
+  variable: '--font-fraunces',
+})
+
+const inter = Inter({
+  subsets: ['latin'],
+  weight: ['400', '500', '600', '700'],
+  variable: '--font-inter',
+})
 
 export const metadata = {
   title: "King Julien and Mort's World Cuisine Tour",
@@ -33,14 +43,13 @@ export const metadata = {
 export const viewport = {
   width: 'device-width',
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
-  themeColor: '#7c3aed',
+  viewportFit: 'cover',
+  themeColor: '#FBF8F3',
 }
 
 export default function RootLayout({ children }) {
   return (
-    <html lang="en">
+    <html lang="en" className={`${fraunces.variable} ${inter.variable}`}>
       <head>
         {/* PWA Primary Meta Tags */}
         <meta name="application-name" content="Cuisine Tour" />
@@ -48,7 +57,7 @@ export default function RootLayout({ children }) {
         <meta name="apple-mobile-web-app-status-bar-style" content="default" />
         <meta name="apple-mobile-web-app-title" content="Cuisine Tour" />
         <meta name="mobile-web-app-capable" content="yes" />
-        <meta name="msapplication-TileColor" content="#7c3aed" />
+        <meta name="msapplication-TileColor" content="#E8A317" />
         <meta name="msapplication-tap-highlight" content="no" />
         
         {/* Favicons */}
@@ -64,11 +73,8 @@ export default function RootLayout({ children }) {
           href="/icons/icon-512x512.png"
           media="(device-width: 320px) and (device-height: 568px) and (-webkit-device-pixel-ratio: 2)"
         />
-        
-        {/* Android Chrome Meta */}
-        <meta name="theme-color" content="#7c3aed" />
       </head>
-      <body className={inter.className}>
+      <body className="font-sans bg-[#FBF8F3] text-[#16181D] antialiased">
         <PWAUpdater />
         {children}
         <Toaster />
