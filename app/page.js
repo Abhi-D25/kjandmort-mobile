@@ -1,409 +1,249 @@
 'use client'
 
-import { useState } from 'react'
-import { useQuery, useQueryClient, QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Badge } from '@/components/ui/badge'
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
-import { Map, List, Plus, MapPin, Crown, Cat, Menu, X } from 'lucide-react'
-import LandingPage from '@/components/LandingPage'
-import MapView from '@/components/MapView'
-import AddVisitForm from '@/components/AddVisitForm'
-import CountryDrawer from '@/components/CountryDrawer'
-import CountryList from '@/components/CountryList'
-import Legend from '@/components/Legend'
+import { useCallback, useRef, useState } from 'react'
+import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
+import { LocateFixed, Plus } from 'lucide-react'
+import AddVisitSheet from '@/components/AddVisitSheet'
+import BottomSheet from '@/components/BottomSheet'
+import BrowseList from '@/components/BrowseList'
+import CountryDetail from '@/components/CountryDetail'
+import DeleteConfirmModal from '@/components/DeleteConfirmModal'
+import EditVisitSheet from '@/components/EditVisitSheet'
 import InstallPrompt from '@/components/InstallPrompt'
-import { useIsMobile } from '@/hooks/use-mobile'
+import Legend from '@/components/Legend'
+import MapView from '@/components/MapView'
+import { usePasscodeGate } from '@/components/PasscodeSheet'
+import TopBar from '@/components/TopBar'
+import { countriesQuery, getJson, secondaryButton } from '@/components/shared'
 import { invalidateVisitData } from '@/lib/query-keys'
 
-const queryClient = new QueryClient()
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { refetchOnWindowFocus: false, staleTime: 30_000 } }
+})
 
-function CuisineApp() {
-  const [currentView, setCurrentView] = useState('landing')
-  const [selectedCountry, setSelectedCountry] = useState(null)
-  const [highlightVisitId, setHighlightVisitId] = useState(null)
-  const [showAddForm, setShowAddForm] = useState(false)
-  const [showMobileMenu, setShowMobileMenu] = useState(false)
-  const [searchTerm, setSearchTerm] = useState('') // Search term for country filtering
-  const isMobile = useIsMobile()
-  const queryClient = useQueryClient()
+const NONE = []
 
-  // Query for countries data
-  const {
-    data: countriesData = [],
-    isLoading: countriesLoading,
-    refetch: refetchCountries
-  } = useQuery({
-    queryKey: ['countries-aggregate'],
-    queryFn: async () => {
-      const response = await fetch('/api/aggregate')
-      if (!response.ok) throw new Error('Failed to fetch countries')
-      return response.json()
-    },
-    refetchOnWindowFocus: false,
-    staleTime: 30_000
-  })
+// Beyond this the viewport says nothing useful about where the user is
+const MAX_BIAS_RADIUS_METERS = 1_500_000
 
-  // All restaurants with their country, for the list-view search
-  const { data: restaurantsIndex = [] } = useQuery({
+// Where to look for restaurants when the device location is unavailable. The
+// latest visit beats the map: the map shows cuisine countries, and looking at
+// Japan does not mean eating there.
+function getFallbackBias(restaurants, viewport) {
+  const latest = restaurants
+    .filter(({ latitude, longitude }) => latitude != null && longitude != null)
+    .sort((a, b) => (b.visit_date || '').localeCompare(a.visit_date || ''))[0]
+  if (latest) {
+    return { center: { latitude: Number(latest.latitude), longitude: Number(latest.longitude) }, radius: 50000 }
+  }
+  if (!viewport || viewport.radius > MAX_BIAS_RADIUS_METERS) return null
+  return { center: { latitude: viewport.lat, longitude: viewport.lng }, radius: viewport.radius }
+}
+
+function CuisineTour() {
+  const client = useQueryClient()
+  const mapRef = useRef(null)
+  const viewportRef = useRef(null)
+  const [snap, setSnap] = useState('peek')
+  const [isMapMoved, setIsMapMoved] = useState(false)
+  // { code, visitId } of the open country, with an optional visit to point out
+  const [selected, setSelected] = useState(null)
+  // { type: 'add', query } | { type: 'edit' | 'delete', visit }
+  const [dialog, setDialog] = useState(null)
+  const [announcement, setAnnouncement] = useState('')
+  const { sendWrite, passcodeSheet } = usePasscodeGate()
+
+  const aggregate = useQuery({ queryKey: ['countries-aggregate'], queryFn: () => getJson('/api/aggregate') })
+  const restaurantsIndex = useQuery({
     queryKey: ['restaurants-index'],
-    queryFn: async () => {
-      const response = await fetch('/api/restaurants-index')
-      if (!response.ok) throw new Error('Failed to fetch restaurants')
-      return response.json()
-    },
-    refetchOnWindowFocus: false,
-    staleTime: 30_000,
-    enabled: currentView === 'list'
+    queryFn: () => getJson('/api/restaurants-index')
   })
+  const restaurants = restaurantsIndex.data || NONE
+  const countries = aggregate.data || NONE
+  const visitedCount = countries.filter(country => country.visit_count > 0).length
+  // One index row per visit. Country counts add up to more, because a fusion
+  // visit counts for both of its countries.
+  const totalVisits = restaurantsIndex.data
+    ? restaurants.length
+    : countries.reduce((total, country) => total + (country.visit_count || 0), 0)
+  const selectedCountry = selected && countries.find(country => country.country_code === selected.code)
 
-  // Get max visit count for color scaling
-  const maxVisitCount = Math.max(...countriesData.map(c => c.visit_count || 0), 1)
-
-  const handleCountryItemClick = (countryCode) => {
-    setSelectedCountry(countryCode)
+  const openCountry = (code, nextSnap, visitId = null) => {
+    setSelected({ code, visitId })
+    setSnap(nextSnap)
+    mapRef.current?.focusCountry(code, { sheetHeight: window.innerHeight / 2 })
   }
 
-  const handleRestaurantSelect = (restaurant) => {
-    setHighlightVisitId(restaurant.id)
-    setSelectedCountry(restaurant.country_code)
+  const openAdd = (query = '') => {
+    setAnnouncement('')
+    setDialog({
+      type: 'add',
+      query,
+      bias: getFallbackBias(restaurants, viewportRef.current)
+    })
+  }
+  const findNearby = country => openAdd(`${country.name} restaurant`)
+  const closeDialog = () => setDialog(null)
+
+  const handleBackgroundTap = () => {
+    setSelected(null)
+    setSnap('peek')
   }
 
-  const handleDrawerClose = () => {
-    setSelectedCountry(null)
-    setHighlightVisitId(null)
+  const handleViewportChange = useCallback(viewport => { viewportRef.current = viewport }, [])
+
+  const addVisit = async payload => {
+    const result = await sendWrite('/api/visit', { method: 'POST', body: payload })
+    if (!result) return
+
+    // Count the visit right away so the fill steps up as the map arrives
+    const allCountries = client.getQueryData(countriesQuery.queryKey) || NONE
+    const codeOf = id => id && allCountries.find(country => country.id === id)?.country_code
+    const code = codeOf(payload.country_id)
+    const codes = [code, codeOf(payload.fusion_country_id)].filter(Boolean)
+    client.setQueryData(['countries-aggregate'], current => current?.map(country => (
+      codes.includes(country.country_code)
+        ? { ...country, visit_count: (country.visit_count || 0) + 1 }
+        : country
+    )))
+    invalidateVisitData(client)
+
+    closeDialog()
+    setSelected(null)
+    setSnap('peek')
+    setAnnouncement(`Saved ${payload.restaurant_name}.`)
+    navigator.vibrate?.(15)
+    if (code) mapRef.current?.focusCountry(code, { pulse: true })
   }
 
-  const handleAddVisitSuccess = () => {
-    setShowAddForm(false)
-    invalidateVisitData(queryClient)
+  const updateVisit = async (id, payload) => {
+    const result = await sendWrite(`/api/visit/${id}`, { method: 'PUT', body: payload })
+    if (!result) return
+    invalidateVisitData(client)
+    closeDialog()
+    setAnnouncement(`Updated ${payload.restaurant_name}.`)
   }
 
-  const totalVisits = countriesData.reduce((sum, country) => sum + (country.visit_count || 0), 0)
-  const visitedCountries = countriesData.filter(c => (c.visit_count || 0) > 0).length
+  const deleteVisit = async id => {
+    const result = await sendWrite(`/api/visit/${id}`, { method: 'DELETE' })
+    if (!result) return
+    invalidateVisitData(client)
+    closeDialog()
+    setAnnouncement('Visit deleted.')
+  }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-purple-50 to-pink-50">
-      {/* Header and Main Content */}
-      {(currentView === 'map' || currentView === 'list') && (
-        <>
-          {/* Header */}
-          <header className="bg-white/80 backdrop-blur-sm border-b shadow-sm sticky top-0 z-40">
-            <div className="container mx-auto px-4 py-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 md:gap-3">
-                  <button 
-                    onClick={() => setCurrentView('landing')}
-                    className="flex items-center gap-1 md:gap-2 text-lg md:text-2xl font-bold text-purple-700 hover:text-purple-800 transition-colors cursor-pointer"
-                  >
-                    <Crown className="w-6 h-6 md:w-8 md:h-8 text-yellow-500" />
-                    <span className="hidden sm:inline">King Julien & Mort's</span>
-                    <span className="sm:hidden">KJ & Mort</span>
-                    <Cat className="w-5 h-5 md:w-6 md:h-6 text-gray-600" />
-                  </button>
-                  <div className="text-xs md:text-sm text-gray-600">
-                    <span className="hidden md:inline">World Cuisine Tour</span>
-                    <span className="md:hidden">Tour</span>
-                  </div>
-                </div>
-                
-                <div className="flex items-center gap-2">
-                  <Badge variant="secondary" className="px-2 py-1 text-xs">
-                    <MapPin className="w-3 h-3 mr-1" />
-                    <span className="hidden sm:inline">{visitedCountries} countries</span>
-                    <span className="sm:hidden">{visitedCountries}</span>
-                  </Badge>
-                  <Badge variant="secondary" className="px-2 py-1 text-xs">
-                    {totalVisits} visits
-                  </Badge>
-                  {isMobile && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setShowMobileMenu(!showMobileMenu)}
-                      className="ml-2"
-                    >
-                      {showMobileMenu ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-                    </Button>
-                  )}
-                </div>
-              </div>
-            </div>
-          </header>
-
-          {/* Mobile Menu Overlay */}
-          {isMobile && showMobileMenu && (
-            <div className="fixed inset-0 bg-black/50 z-50 lg:hidden">
-              <div className="absolute right-0 top-0 h-full w-80 bg-white shadow-xl p-6 overflow-y-auto">
-                <div className="flex justify-between items-center mb-6">
-                  <h2 className="text-lg font-semibold">Menu</h2>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setShowMobileMenu(false)}
-                  >
-                    <X className="w-5 h-5" />
-                  </Button>
-                </div>
-                
-                {/* View Toggle */}
-                <div className="space-y-4 mb-6">
-                  <h3 className="font-medium">View Mode</h3>
-                  <Tabs value={currentView} onValueChange={(value) => {
-                    setCurrentView(value)
-                    setShowMobileMenu(false)
-                  }} className="w-full">
-                    <TabsList className="grid w-full grid-cols-2">
-                      <TabsTrigger value="map" className="flex items-center gap-1 text-xs">
-                        <Map className="w-3 h-3" />
-                        Map
-                      </TabsTrigger>
-                      <TabsTrigger value="list" className="flex items-center gap-1 text-xs">
-                        <List className="w-3 h-3" />
-                        List
-                      </TabsTrigger>
-                    </TabsList>
-                  </Tabs>
-                </div>
-
-                {/* Add Visit Button */}
-                <Dialog open={showAddForm} onOpenChange={setShowAddForm}>
-                  <DialogTrigger asChild>
-                    <Button className="w-full bg-purple-600 hover:bg-purple-700 mb-6">
-                      <Plus className="w-4 h-4 mr-2" />
-                      Add New Visit
-                    </Button>
-                  </DialogTrigger>
-                  <DialogContent className="sm:max-w-md">
-                    <DialogHeader>
-                      <DialogTitle>Add Restaurant Visit</DialogTitle>
-                      <DialogDescription>
-                        Record your latest culinary adventure!
-                      </DialogDescription>
-                    </DialogHeader>
-                    <AddVisitForm onSuccess={handleAddVisitSuccess} onCancel={() => setShowAddForm(false)} />
-                  </DialogContent>
-                </Dialog>
-
-                {/* Legend */}
-                <div className="mb-6">
-                  <h3 className="font-medium mb-3">Legend</h3>
-                  <Legend maxCount={maxVisitCount} />
-                </div>
-
-                {/* Stats */}
-                <div className="space-y-2">
-                  <h3 className="font-medium">Tour Statistics</h3>
-                  <div className="space-y-2 text-sm">
-                    <div className="flex justify-between">
-                      <span className="text-gray-600">Countries Visited:</span>
-                      <span className="font-semibold">{visitedCountries}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-gray-600">Total Restaurant Visits:</span>
-                      <span className="font-semibold">{totalVisits}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-gray-600">Countries Remaining:</span>
-                      <span className="font-semibold">{countriesData.length - visitedCountries}</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Main Content */}
-          <main className="container mx-auto px-4 py-4 md:py-6">
-            {/* Desktop Layout */}
-            <div className="hidden lg:flex gap-6">
-              {/* Left Panel - Controls */}
-              <div className="w-80 space-y-6">
-                {/* View Toggle */}
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="text-lg">View Mode</CardTitle>
-                    <CardDescription>Choose how to explore the world</CardDescription>
-                  </CardHeader>
-                  <CardContent>
-                    <Tabs value={currentView} onValueChange={setCurrentView} className="w-full">
-                      <TabsList className="grid w-full grid-cols-2">
-                        <TabsTrigger value="map" className="flex items-center gap-1">
-                          <Map className="w-4 h-4" />
-                          Map
-                        </TabsTrigger>
-                        <TabsTrigger value="list" className="flex items-center gap-1">
-                          <List className="w-4 h-4" />
-                          List
-                        </TabsTrigger>
-                      </TabsList>
-                    </Tabs>
-                  </CardContent>
-                </Card>
-
-                {/* Add Visit Button */}
-                <Dialog open={showAddForm} onOpenChange={setShowAddForm}>
-                  <DialogTrigger asChild>
-                    <Button className="w-full bg-purple-600 hover:bg-purple-700">
-                      <Plus className="w-4 h-4 mr-2" />
-                      Add New Visit
-                    </Button>
-                  </DialogTrigger>
-                  <DialogContent className="sm:max-w-md">
-                    <DialogHeader>
-                      <DialogTitle>Add Restaurant Visit</DialogTitle>
-                      <DialogDescription>
-                        Record your latest culinary adventure!
-                      </DialogDescription>
-                    </DialogHeader>
-                    <AddVisitForm onSuccess={handleAddVisitSuccess} onCancel={() => setShowAddForm(false)} />
-                  </DialogContent>
-                </Dialog>
-
-                {/* Legend */}
-                <Legend maxCount={maxVisitCount} />
-
-                {/* Stats */}
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="text-lg">Tour Statistics</CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-2">
-                    <div className="flex justify-between">
-                      <span className="text-sm text-gray-600">Countries Visited:</span>
-                      <span className="font-semibold">{visitedCountries}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-sm text-gray-600">Total Restaurant Visits:</span>
-                      <span className="font-semibold">{totalVisits}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-sm text-gray-600">Countries Remaining:</span>
-                      <span className="font-semibold">{countriesData.length - visitedCountries}</span>
-                    </div>
-                  </CardContent>
-                </Card>
-              </div>
-
-              {/* Right Panel - Main View */}
-              <div className="flex-1">
-                <Card className="h-[600px] overflow-hidden">
-                  <CardContent className="p-0 h-full">
-                    {currentView === 'map' && (
-                      <MapView 
-                        countriesData={countriesData}
-                        maxVisitCount={maxVisitCount}
-                        onDataRefresh={refetchCountries}
-                        isLoading={countriesLoading}
-                      />
-                    )}
-                    {currentView === 'list' && (
-                      <CountryList
-                        countries={countriesData}
-                        restaurants={restaurantsIndex}
-                        searchTerm={searchTerm}
-                        onSearchChange={setSearchTerm}
-                        onCountrySelect={handleCountryItemClick}
-                        onRestaurantSelect={handleRestaurantSelect}
-                      />
-                    )}
-                  </CardContent>
-                </Card>
-              </div>
-            </div>
-
-            {/* Mobile Layout */}
-            <div className="lg:hidden">
-              {/* Mobile View Toggle */}
-              <div className="mb-4">
-                <Tabs value={currentView} onValueChange={setCurrentView} className="w-full">
-                  <TabsList className="grid w-full grid-cols-2">
-                    <TabsTrigger value="map" className="flex items-center gap-1 text-xs">
-                      <Map className="w-3 h-3" />
-                      Map
-                    </TabsTrigger>
-                    <TabsTrigger value="list" className="flex items-center gap-1 text-xs">
-                      <List className="w-3 h-3" />
-                      List
-                    </TabsTrigger>
-                  </TabsList>
-                </Tabs>
-              </div>
-
-              {/* Mobile Add Visit Button */}
-              <div className="mb-4">
-                <Dialog open={showAddForm} onOpenChange={setShowAddForm}>
-                  <DialogTrigger asChild>
-                    <Button className="w-full bg-purple-600 hover:bg-purple-700">
-                      <Plus className="w-4 h-4 mr-2" />
-                      Add New Visit
-                    </Button>
-                  </DialogTrigger>
-                  <DialogContent className="sm:max-w-md">
-                    <DialogHeader>
-                      <DialogTitle>Add Restaurant Visit</DialogTitle>
-                      <DialogDescription>
-                        Record your latest culinary adventure!
-                      </DialogDescription>
-                    </DialogHeader>
-                    <AddVisitForm onSuccess={handleAddVisitSuccess} onCancel={() => setShowAddForm(false)} />
-                  </DialogContent>
-                </Dialog>
-              </div>
-
-              {/* Mobile Main View */}
-              <Card className="h-[70vh] overflow-hidden">
-                <CardContent className="p-0 h-full">
-                  {currentView === 'map' && (
-                    <MapView
-                      countriesData={countriesData}
-                      maxVisitCount={maxVisitCount}
-                      onDataRefresh={refetchCountries}
-                      isLoading={countriesLoading}
-                    />
-                  )}
-                  {currentView === 'list' && (
-                    <CountryList
-                      countries={countriesData}
-                      restaurants={restaurantsIndex}
-                      searchTerm={searchTerm}
-                      onSearchChange={setSearchTerm}
-                      onCountrySelect={handleCountryItemClick}
-                      onRestaurantSelect={handleRestaurantSelect}
-                    />
-                  )}
-                </CardContent>
-              </Card>
-            </div>
-          </main>
-        </>
-      )}
-
-      {/* Landing Page View */}
-      {currentView === 'landing' && (
-        <LandingPage onSwitchToMap={() => setCurrentView('map')} />
-      )}
-
-      {/* Country Details Drawer */}
-      <CountryDrawer
-        countryCode={selectedCountry}
-        isOpen={!!selectedCountry}
-        onClose={handleDrawerClose}
-        highlightVisitId={highlightVisitId}
+    <main className="fixed inset-0 overflow-hidden">
+      <MapView
+        ref={mapRef}
+        countries={countries}
+        isLoading={aggregate.isPending}
+        selectedCode={selected?.code}
+        onCountryTap={code => openCountry(code, 'half')}
+        onBackgroundTap={handleBackgroundTap}
+        onMovedChange={setIsMapMoved}
+        onViewportChange={handleViewportChange}
       />
 
-      {/* PWA Install Prompt */}
-      <InstallPrompt />
-    </div>
+      <div className="pointer-events-none fixed inset-x-0 top-0 z-20">
+        <TopBar visitedCountries={visitedCount} totalVisits={totalVisits} isLoading={!aggregate.data || restaurantsIndex.isPending} />
+        <div className="flex flex-col items-start gap-2 px-4 pt-2 [&>aside]:w-full">
+          <InstallPrompt />
+          {isMapMoved && snap !== 'full' && (
+            <button
+              type="button"
+              onClick={() => mapRef.current?.resetView()}
+              className={`${secondaryButton} fade-in pointer-events-auto rounded-full shadow-sm`}
+            >
+              <LocateFixed aria-hidden="true" className="h-4 w-4" /> Reset view
+            </button>
+          )}
+        </div>
+      </div>
+
+      <BottomSheet
+        snap={snap}
+        onSnapChange={setSnap}
+        header={!selectedCountry && (
+          <span className="block font-display text-xl font-semibold">
+            {aggregate.data ? `${visitedCount} of ${countries.length} countries` : 'The world cuisine tour'}
+          </span>
+        )}
+        peekContent={!selectedCountry && (
+          // Padded so the list starts below the edge of the screen at Peek
+          <div className="pb-[calc(24px+env(safe-area-inset-bottom))]"><Legend /></div>
+        )}
+        floatingAction={(
+          <button
+            type="button"
+            onClick={() => openAdd()}
+            aria-label="Add a visit"
+            className="flex h-14 w-14 items-center justify-center rounded-full bg-crown text-ink shadow-lg active:bg-[#D39312]"
+          >
+            <Plus aria-hidden="true" className="h-7 w-7" />
+          </button>
+        )}
+      >
+        {selectedCountry && (
+          <CountryDetail
+            key={selectedCountry.country_code}
+            country={selectedCountry}
+            highlightVisitId={selected.visitId}
+            onBack={() => setSelected(null)}
+            onAdd={() => openAdd()}
+            onFindNearby={findNearby}
+            onEdit={visit => setDialog({ type: 'edit', visit })}
+            onDelete={visit => setDialog({ type: 'delete', visit })}
+          />
+        )}
+        {/* Stays mounted under a country, so Back keeps the search and scroll.
+            Inert at Peek, where it is below the edge of the screen. */}
+        <div
+          inert={snap === 'peek' ? '' : undefined}
+          className={selectedCountry ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}
+        >
+          <BrowseList
+            countries={countries}
+            restaurants={restaurants}
+            isLoading={aggregate.isPending}
+            isError={!aggregate.data && aggregate.isError}
+            onRetry={() => aggregate.refetch()}
+            onSearchFocus={() => setSnap('full')}
+            onSelectCountry={code => openCountry(code, 'full')}
+            onSelectRestaurant={visit => openCountry(visit.country_code, 'full', visit.id)}
+            onFindNearby={findNearby}
+            onAdd={() => openAdd()}
+          />
+        </div>
+      </BottomSheet>
+
+      {dialog?.type === 'add' && (
+        <AddVisitSheet
+          initialQuery={dialog.query}
+          fallbackBias={dialog.bias}
+          restaurants={restaurants}
+          onSave={addVisit}
+          onViewVisit={visit => { closeDialog(); openCountry(visit.country_code, 'full', visit.id) }}
+          onClose={closeDialog}
+        />
+      )}
+      {dialog?.type === 'edit' && (
+        <EditVisitSheet visit={dialog.visit} onSave={updateVisit} onClose={closeDialog} />
+      )}
+      {dialog?.type === 'delete' && (
+        <DeleteConfirmModal visit={dialog.visit} onDelete={deleteVisit} onClose={closeDialog} />
+      )}
+      {passcodeSheet}
+
+      <p role="status" className="sr-only">{announcement}</p>
+    </main>
   )
 }
 
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <CuisineApp />
+      <CuisineTour />
     </QueryClientProvider>
   )
 }
