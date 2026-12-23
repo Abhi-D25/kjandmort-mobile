@@ -8,6 +8,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { formatVisitDate } from '@/lib/dates'
 import { hasItems, ITEM_CATEGORIES } from '@/lib/items'
+import { displayLocation } from '@/lib/places'
 import {
   EmptyState, Flag, getJson, iconButton, prefersReducedMotion, primaryButton, secondaryButton, SkeletonRows, Stars, visitsLabel
 } from './shared'
@@ -40,7 +41,7 @@ function VisitCard({ visit, isHighlighted, onEdit, onDelete }) {
   return (
     <li
       ref={cardRef}
-      className={`scroll-mb-24 rounded-card border bg-white pb-3 pl-3 pr-1 pt-1 ${
+      className={`scroll-mb-[calc(var(--sheet-hidden)+96px+env(safe-area-inset-bottom))] rounded-card border bg-white pb-3 pl-3 pr-1 pt-1 ${
         isHighlighted ? 'border-crown ring-1 ring-crown' : 'border-coast'
       }`}
     >
@@ -48,7 +49,7 @@ function VisitCard({ visit, isHighlighted, onEdit, onDelete }) {
         <div className="min-w-0 flex-1 pt-2">
           <h3 className="break-words font-semibold">{visit.restaurant_name}</h3>
           <p className="break-words text-meta text-ink/70">
-            {[visit.location, formatVisitDate(visit.visit_date)].filter(Boolean).join(' · ')}
+            {[displayLocation(visit), formatVisitDate(visit.visit_date)].filter(Boolean).join(' · ')}
           </p>
         </div>
         <DropdownMenu modal={false}>

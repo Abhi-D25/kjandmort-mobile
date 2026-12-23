@@ -19,6 +19,7 @@ export default function EditVisitSheet({ visit, onSave, onClose }) {
     mort_favorite: visit.mort_favorite || '',
     notes: visit.notes || '',
     // Sent back unchanged: update_visit overwrites every column it is given
+    address: visit.address ?? null,
     place_id: visit.place_id ?? null,
     latitude: visit.latitude ?? null,
     longitude: visit.longitude ?? null,

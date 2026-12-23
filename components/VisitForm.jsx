@@ -14,7 +14,8 @@ import {
 export function newDraft(values) {
   return {
     restaurant_name: '',
-    location: '',
+    location: '', // Short form, e.g. "Orange, CA"
+    address: null, // Full address, only known for places from Google
     country_id: null,
     fusion_country_id: null,
     visit_date: todayLocal(),

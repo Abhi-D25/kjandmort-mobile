@@ -43,8 +43,11 @@ function getFallbackBias(restaurants, viewport) {
 function CuisineTour() {
   const client = useQueryClient()
   const mapRef = useRef(null)
+  const sheetRef = useRef(null)
   const viewportRef = useRef(null)
   const [snap, setSnap] = useState('peek')
+  // 'visited' or 'unvisited', or null while the list shows search results
+  const [browseTab, setBrowseTab] = useState('visited')
   const [isMapMoved, setIsMapMoved] = useState(false)
   // { code, visitId } of the open country, with an optional visit to point out
   const [selected, setSelected] = useState(null)
@@ -68,10 +71,14 @@ function CuisineTour() {
     : countries.reduce((total, country) => total + (country.visit_count || 0), 0)
   const selectedCountry = selected && countries.find(country => country.country_code === selected.code)
 
-  const openCountry = (code, nextSnap, visitId = null) => {
+  // Every row in Not yet has its own button, and the + would cover them
+  const showAddButton = Boolean(selectedCountry) || snap === 'peek' || browseTab !== 'unvisited'
+
+  // Opens at Half: Full would leave only a sliver of map to show the country in
+  const openCountry = (code, visitId = null) => {
     setSelected({ code, visitId })
-    setSnap(nextSnap)
-    mapRef.current?.focusCountry(code, { sheetHeight: window.innerHeight / 2 })
+    setSnap('half')
+    mapRef.current?.focusCountry(code, { sheetHeight: sheetRef.current.getSnapHeight('half') })
   }
 
   const openAdd = (query = '') => {
@@ -139,7 +146,7 @@ function CuisineTour() {
         countries={countries}
         isLoading={aggregate.isPending}
         selectedCode={selected?.code}
-        onCountryTap={code => openCountry(code, 'half')}
+        onCountryTap={code => openCountry(code)}
         onBackgroundTap={handleBackgroundTap}
         onMovedChange={setIsMapMoved}
         onViewportChange={handleViewportChange}
@@ -162,6 +169,7 @@ function CuisineTour() {
       </div>
 
       <BottomSheet
+        ref={sheetRef}
         snap={snap}
         onSnapChange={setSnap}
         header={!selectedCountry && (
@@ -173,7 +181,7 @@ function CuisineTour() {
           // Padded so the list starts below the edge of the screen at Peek
           <div className="pb-[calc(24px+env(safe-area-inset-bottom))]"><Legend /></div>
         )}
-        floatingAction={(
+        floatingAction={showAddButton && (
           <button
             type="button"
             onClick={() => openAdd()}
@@ -209,10 +217,11 @@ function CuisineTour() {
             isError={!aggregate.data && aggregate.isError}
             onRetry={() => aggregate.refetch()}
             onSearchFocus={() => setSnap('full')}
-            onSelectCountry={code => openCountry(code, 'full')}
-            onSelectRestaurant={visit => openCountry(visit.country_code, 'full', visit.id)}
+            onSelectCountry={code => openCountry(code)}
+            onSelectRestaurant={visit => openCountry(visit.country_code, visit.id)}
             onFindNearby={findNearby}
             onAdd={() => openAdd()}
+            onTabChange={setBrowseTab}
           />
         </div>
       </BottomSheet>
@@ -223,7 +232,7 @@ function CuisineTour() {
           fallbackBias={dialog.bias}
           restaurants={restaurants}
           onSave={addVisit}
-          onViewVisit={visit => { closeDialog(); openCountry(visit.country_code, 'full', visit.id) }}
+          onViewVisit={visit => { closeDialog(); openCountry(visit.country_code, visit.id) }}
           onClose={closeDialog}
         />
       )}

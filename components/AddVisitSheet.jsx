@@ -130,6 +130,7 @@ export default function AddVisitSheet({ initialQuery = '', fallbackBias, restaur
       startForm('confirm', details, {
         restaurant_name: details.name,
         location: details.short_location || details.address,
+        address: details.address || null,
         country_id: cuisineCountry?.id || null,
         place_id: details.place_id,
         latitude: details.latitude,
@@ -198,7 +199,7 @@ export default function AddVisitSheet({ initialQuery = '', fallbackBias, restaur
             <ErrorNote>{openError}</ErrorNote>
 
             {status === 'idle' && (
-              <p className="py-3 text-ink/70">Type the name of the place. Add the city if it is a common one.</p>
+              <p className="py-3 text-ink/70">Type the restaurant name. Add the city if the name is common.</p>
             )}
             {status === 'loading' && suggestions.length === 0 && <SkeletonRows count={4} />}
             {status === 'error' && (

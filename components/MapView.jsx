@@ -14,9 +14,9 @@ const MAX_ZOOM = 24
 const FLIGHT_MS = 400
 const EARTH_RADIUS_METERS = 6371000
 
-// Space covered by the top bar and by the sheet at Peek
-const TOP_INSET = 72
-const PEEK_INSET = 136
+const TOP_BAR_HEIGHT = 56
+// Share of the home view kept free on each side of the visited countries
+const HOME_MARGIN = 0.03
 
 const allowZoomEvent = event => !event.button
 const easeInOut = t => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2)
@@ -30,12 +30,36 @@ function mainPolygon(feature, path) {
     .reduce((largest, part) => (path.area(part) > path.area(largest) ? part : largest))
 }
 
+// Bounds of a country's mainland as drawn. Russia's mainland crosses the
+// antimeridian, so the projection cuts it in two and its plain bounds span the
+// whole world. Only the largest piece counts.
+function mainlandBounds(feature, path) {
+  const pieces = path(mainPolygon(feature, path)).split('M').slice(1).map(piece => {
+    const numbers = piece.match(/-?[\d.]+(?:e-?\d+)?/g).map(Number)
+    const xs = numbers.filter((_, index) => index % 2 === 0)
+    const ys = numbers.filter((_, index) => index % 2 === 1)
+    return [[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]]
+  })
+  const area = ([[left, top], [right, bottom]]) => (right - left) * (bottom - top)
+  return pieces.reduce((largest, piece) => (area(piece) > area(largest) ? piece : largest))
+}
+
+// Where a stretch of `length` should start along one axis of the home view.
+// Centers the visited span, but shows nothing past the edges of the world. A
+// world shorter than the stretch is centered whole, so the space is split evenly.
+function homeStart(length, [visitedMin, visitedMax], [worldMin, worldMax]) {
+  if (worldMax - worldMin <= length) return (worldMin + worldMax - length) / 2
+  const start = (visitedMin + visitedMax - length) / 2
+  return Math.min(Math.max(start, worldMin), worldMax - length)
+}
+
 // Imperative handle: focusCountry(code, { sheetHeight, pulse }) and resetView()
 const MapView = forwardRef(function MapView(
   { countries, isLoading, selectedCode, onCountryTap, onBackgroundTap, onMovedChange, onViewportChange },
   ref
 ) {
   const containerRef = useRef(null)
+  const insetProbeRef = useRef(null)
   const [size, setSize] = useState(null)
   const [features, setFeatures] = useState(null)
   const [loadFailed, setLoadFailed] = useState(false)
@@ -44,7 +68,13 @@ const MapView = forwardRef(function MapView(
 
   useLayoutEffect(() => {
     const element = containerRef.current
-    const measure = () => setSize({ width: element.clientWidth, height: element.clientHeight })
+    const measure = () => setSize({
+      width: element.clientWidth,
+      height: element.clientHeight,
+      // Space covered by the top bar and by the sheet at Peek
+      top: TOP_BAR_HEIGHT + parseFloat(getComputedStyle(insetProbeRef.current).paddingTop),
+      peek: insetProbeRef.current.offsetHeight
+    })
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(element)
@@ -65,24 +95,15 @@ const MapView = forwardRef(function MapView(
     return () => { cancelled = true }
   }, [attempt])
 
-  const { width = 0, height = 0 } = size || {}
+  const { width = 0, height = 0, top: topInset = 0, peek: peekInset = 0 } = size || {}
   const { projection, path } = useMemo(() => {
     if (!width || !height) return {}
     const projection = geoMercator().fitExtent(
-      [[8, TOP_INSET], [width - 8, Math.max(TOP_INSET + 40, height - PEEK_INSET)]],
+      [[0, topInset], [width, Math.max(topInset + 40, height - peekInset)]],
       INHABITED_BOUNDS
     )
     return { projection, path: geoPath(projection) }
-  }, [width, height])
-
-  const home = useMemo(
-    () => projection && { coordinates: projection.invert([width / 2, height / 2]), zoom: 1 },
-    [projection, width, height]
-  )
-
-  // null means the home view, so a resize while at home stays at home
-  const [position, setPosition] = useState(null)
-  const view = position || home
+  }, [width, height, topInset, peekInset])
 
   const shapes = useMemo(() => {
     if (!features || !path) return []
@@ -95,6 +116,42 @@ const MapView = forwardRef(function MapView(
       country: matchGeoToCountry(feature.properties.name, index)
     }))
   }, [features, path, countries])
+
+  // Home frames every visited country between the top bar and the sheet at Peek,
+  // zoomed in until the world covers that space or a visited country would leave
+  // it. Without visits it is the whole inhabited world, at zoom 1.
+  const home = useMemo(() => {
+    if (!path) return null
+    const [[left, top], [right, bottom]] = path.bounds(INHABITED_BOUNDS)
+    const visibleHeight = Math.max(40, height - topInset - peekInset)
+    const visited = shapes
+      .filter(({ country }) => country?.visit_count > 0)
+      .map(({ feature }) => mainlandBounds(feature, path))
+    let zoom = 1
+    let spanX = [left, right]
+    let spanY = [top, bottom]
+    if (visited.length) {
+      spanX = [Math.min(...visited.map(([min]) => min[0])), Math.max(...visited.map(([, max]) => max[0]))]
+      spanY = [Math.min(...visited.map(([min]) => min[1])), Math.max(...visited.map(([, max]) => max[1]))]
+      const usable = 1 - 2 * HOME_MARGIN
+      const contain = Math.min((width * usable) / (spanX[1] - spanX[0]), (visibleHeight * usable) / (spanY[1] - spanY[0]))
+      const cover = Math.max(width / (right - left), visibleHeight / (bottom - top))
+      zoom = Math.max(1, Math.min(contain, cover))
+    }
+    const startX = homeStart(width / zoom, spanX, [left, right])
+    const startY = homeStart(visibleHeight / zoom, spanY, [top, bottom])
+    return {
+      coordinates: projection.invert([
+        startX + width / 2 / zoom,
+        startY + (height / 2 - topInset) / zoom
+      ]),
+      zoom
+    }
+  }, [projection, path, shapes, width, height, topInset, peekInset])
+
+  // null means the home view, so a resize while at home stays at home
+  const [position, setPosition] = useState(null)
+  const view = position || home
 
   // Memoized so a pan or flight only moves the group, not 240 paths
   const countryLayer = useMemo(() => shapes.map(({ key, d, name, country }) => (
@@ -128,7 +185,7 @@ const MapView = forwardRef(function MapView(
       return
     }
     const from = toTransform(view)
-    const to = target || { x: 0, y: 0, k: 1 }
+    const to = target || toTransform(home)
     const startedAt = performance.now()
     const step = now => {
       const progress = Math.min(1, Math.max(0, (now - startedAt) / FLIGHT_MS))
@@ -152,11 +209,11 @@ const MapView = forwardRef(function MapView(
 
   useImperativeHandle(ref, () => ({
     resetView: () => flyTo(null),
-    focusCountry(code, { sheetHeight = PEEK_INSET, pulse = false } = {}) {
+    focusCountry(code, { sheetHeight = peekInset, pulse = false } = {}) {
       const shape = shapes.find(({ country }) => country?.country_code === code)
       if (!shape) return
       const [[left, top], [right, bottom]] = path.bounds(mainPolygon(shape.feature, path))
-      const visibleHeight = Math.max(80, height - TOP_INSET - sheetHeight)
+      const visibleHeight = Math.max(40, height - topInset - sheetHeight)
       const zoom = Math.min((width * 0.55) / (right - left), (visibleHeight * 0.6) / (bottom - top))
       const k = Math.min(MAX_ZOOM, Math.max(1, zoom))
       setStamp(null)
@@ -164,7 +221,7 @@ const MapView = forwardRef(function MapView(
         {
           k,
           x: width / 2 - (k * (left + right)) / 2,
-          y: TOP_INSET + visibleHeight / 2 - (k * (top + bottom)) / 2
+          y: topInset + visibleHeight / 2 - (k * (top + bottom)) / 2
         },
         () => { if (pulse && !prefersReducedMotion()) setStamp(code) }
       )
@@ -172,8 +229,8 @@ const MapView = forwardRef(function MapView(
   }))
 
   const isMoved = Boolean(home && position && (
-    Math.abs(position.zoom - 1) > 0.01 ||
-    Math.hypot(...projection(position.coordinates).map((value, axis) => value - [width, height][axis] / 2)) > 2
+    Math.abs(position.zoom / home.zoom - 1) > 0.01 ||
+    geoDistance(position.coordinates, home.coordinates) > 0.01
   ))
   useEffect(() => { onMovedChange?.(isMoved) }, [isMoved, onMovedChange])
 
@@ -200,6 +257,7 @@ const MapView = forwardRef(function MapView(
 
   return (
     <div ref={containerRef} className="map-surface absolute inset-x-0 top-0 h-[100dvh]">
+      <div ref={insetProbeRef} aria-hidden="true" className="invisible absolute h-[var(--sheet-peek)] w-0 pt-[env(safe-area-inset-top)]" />
       {view && features && !isLoading && (
         <ComposableMap
           projection={projection}

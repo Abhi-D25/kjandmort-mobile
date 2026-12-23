@@ -114,6 +114,7 @@ const FULL_BODY = {
   latitude: 33.74,
   longitude: -117.82,
   google_maps_uri: 'https://maps.google.com/?cid=1',
+  address: '123 Main St, Tustin, CA 92780, USA',
   unknown_column: 'dropped'
 }
 const FULL_ARGS = {
@@ -132,7 +133,8 @@ const FULL_ARGS = {
   p_place_id: 'P1',
   p_latitude: 33.74,
   p_longitude: -117.82,
-  p_google_maps_uri: 'https://maps.google.com/?cid=1'
+  p_google_maps_uri: 'https://maps.google.com/?cid=1',
+  p_address: '123 Main St, Tustin, CA 92780, USA'
 }
 const EMPTY_ARGS = {
   p_country_id: 'c-in',
@@ -150,7 +152,8 @@ const EMPTY_ARGS = {
   p_place_id: null,
   p_latitude: null,
   p_longitude: null,
-  p_google_maps_uri: null
+  p_google_maps_uri: null,
+  p_address: null
 }
 
 test('valid writes verify first, then call kjmort RPCs with the exact named parameters', async () => {
@@ -245,6 +248,39 @@ test('invalid visit data gets 400', async () => {
     assert.equal((await write('POST', { body, passcode: GOOD })).status, 400, JSON.stringify(body))
   }
   assert.ok(requests.every(request => rpcName(request) === 'verify_passcode'))
+})
+
+test('a visit needs a real name and a country', async () => {
+  const cases = [
+    [{ restaurant_name: undefined }, 'Add the restaurant name.'],
+    [{ restaurant_name: '' }, 'Add the restaurant name.'],
+    [{ restaurant_name: ' \t ' }, 'Add the restaurant name.'],
+    [{ country_id: null }, 'Pick the cuisine country.'],
+    [{ country_id: undefined }, 'Pick the cuisine country.']
+  ]
+  for (const method of ['POST', 'PUT']) {
+    for (const [patch, error] of cases) {
+      const response = await write(method, { body: { ...VISIT, ...patch }, passcode: GOOD })
+      assert.equal(response.status, 400, `${method} ${JSON.stringify(patch)}`)
+      assert.deepEqual(await response.json(), { error, code: 'INVALID_DATA' })
+    }
+  }
+  assert.ok(requests.every(request => rpcName(request) === 'verify_passcode'))
+})
+
+test('the restaurant name is trimmed before saving', async () => {
+  await write('POST', { body: { ...VISIT, restaurant_name: '  Masala Bae ' }, passcode: GOOD })
+  assert.equal(requests[1].body.p_restaurant_name, 'Masala Bae')
+})
+
+test('missing name and country errors from the database stay clear', () => {
+  for (const [message, expected] of [
+    ['restaurant_name_required', 'Add the restaurant name.'],
+    ['country_required', 'Pick the cuisine country.']
+  ]) {
+    const { status, code, message: shown } = mapRpcError({ code: '23514', message })
+    assert.deepEqual([status, code, shown], [400, 'INVALID_DATA', expected])
+  }
 })
 
 test('a database throttle (SQLSTATE 54000) becomes 429 and stops the write', async () => {
@@ -367,7 +403,7 @@ test('country details work by path and query, and 404 when unknown', async () =>
 })
 
 test('restaurants-index flattens the country and includes place fields', async () => {
-  const place = { place_id: 'P1', latitude: 1, longitude: 2, visit_date: '2026-12-01' }
+  const place = { address: '123 Main St', place_id: 'P1', latitude: 1, longitude: 2, visit_date: '2026-12-01' }
   respond = () => Response.json([
     { id: 'v1', ...VISIT, ...place, countries: { name: 'India', country_code: 'IN' } }
   ])

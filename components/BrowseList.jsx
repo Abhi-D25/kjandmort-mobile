@@ -1,9 +1,10 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ArrowUpDown, ChevronRight, MapPin } from 'lucide-react'
 import { normalizeCountryName } from '@/lib/country-codes'
 import { getCountryRegion, REGIONS } from '@/lib/country-regions'
+import { displayLocation } from '@/lib/places'
 import SearchField from './SearchField'
 import {
   EmptyState, Flag, primaryButton, secondaryButton, SkeletonRows, textButton, toAlpha2, visitsLabel
@@ -73,7 +74,7 @@ function Section({ title, items, renderItem }) {
 
 export default function BrowseList({
   countries, restaurants, isLoading, isError, onRetry, onSearchFocus,
-  onSelectCountry, onSelectRestaurant, onFindNearby, onAdd
+  onSelectCountry, onSelectRestaurant, onFindNearby, onAdd, onTabChange
 }) {
   const [tab, setTab] = useState('visited')
   const [sort, setSort] = useState('recent')
@@ -95,11 +96,16 @@ export default function BrowseList({
   const renderUnvisited = country => <UnvisitedRow country={country} onFindNearby={onFindNearby} />
 
   const term = normalizeCountryName(search)
+  // A search covers both lists, so then no tab is showing
+  const visibleTab = term ? null : tab
+  useEffect(() => { onTabChange(visibleTab) }, [visibleTab, onTabChange])
+
   const matches = text => normalizeCountryName(text).includes(term)
 
   const renderSearchResults = () => {
     const foundCountries = [...visited, ...unvisited].filter(country => matches(country.name))
-    const foundPlaces = places.filter(({ restaurant_name, location }) => matches(`${restaurant_name} ${location}`))
+    const foundPlaces = places.filter(({ restaurant_name, location, address }) =>
+      matches([restaurant_name, location, address].filter(Boolean).join(' ')))
     if (foundCountries.length + foundPlaces.length === 0) {
       return <p role="status" className="py-6 text-center">Nothing on the tour matches "{search.trim()}".</p>
     }
@@ -119,7 +125,7 @@ export default function BrowseList({
               <span className="min-w-0 flex-1">
                 <span className="block truncate font-semibold">{place.restaurant_name}</span>
                 <span className="block truncate text-meta text-ink/70">
-                  {[place.country_name, place.location].filter(Boolean).join(' · ')}
+                  {[place.country_name, displayLocation(place)].filter(Boolean).join(' · ')}
                 </span>
               </span>
               <ChevronRight aria-hidden="true" className="h-4 w-4 shrink-0 text-ink/60" />
@@ -198,8 +204,7 @@ export default function BrowseList({
           onChange={setSearch}
           onFocus={onSearchFocus}
         />
-        {/* A search covers both lists, so the tabs would mean nothing */}
-        {!term && (
+        {visibleTab && (
           <div role="group" aria-label="Show" className="flex rounded-card border border-coast bg-unvisited">
             {tabs.map(({ key, label }) => (
               <button
@@ -218,7 +223,7 @@ export default function BrowseList({
         )}
       </div>
       <div
-        key={term ? 'search' : tab}
+        key={visibleTab || 'search'}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[calc(var(--sheet-hidden)+96px+env(safe-area-inset-bottom))]"
       >
         {renderBody()}

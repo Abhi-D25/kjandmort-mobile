@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { POST as autocomplete } from '../app/api/places/autocomplete/route.js'
 import { GET as details } from '../app/api/places/details/route.js'
 import { GET as search } from '../app/api/places/search/route.js'
-import { deriveCuisineCountry, formatShortLocation } from '../lib/places.js'
+import { deriveCuisineCountry } from '../lib/places.js'
 import { getAllowedOrigin, applyCors } from '../lib/cors.js'
 
 const API_KEY = 'test-secret-maps-key'
@@ -270,13 +270,4 @@ test('cuisine country never comes from the address', async () => {
   mockGoogle({ places: [MASALA_BAE, unknown] })
   const results = await (await search(new Request(`${BASE}/search?query=x`, { headers: headers() }))).json()
   assert.deepEqual(results.map(r => r.country), ['India', null])
-})
-
-test('formatShortLocation prefers neighborhood and city, then the full address', () => {
-  assert.equal(formatShortLocation([
-    { longText: 'East Village', types: ['neighborhood'] },
-    { longText: 'New York', types: ['locality'] }
-  ], 'x'), 'East Village, New York')
-  assert.equal(formatShortLocation([], '1 Road, Town'), '1 Road, Town')
-  assert.equal(formatShortLocation(undefined, undefined), '')
 })

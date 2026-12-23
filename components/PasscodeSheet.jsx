@@ -82,7 +82,7 @@ export default function PasscodeSheet({ error, initialValue, isBusy, onAnswer })
     else inputRef.current.focus()
   }
 
-  const message = wasEmpty ? 'Enter the passphrase to save.' : error
+  const message = wasEmpty ? 'Enter the passphrase' : error
 
   return (
     <Sheet title="Enter the passphrase" onClose={() => onAnswer(null)} initialFocusRef={inputRef}>

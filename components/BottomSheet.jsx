@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef } from 'react'
+import { forwardRef, useImperativeHandle, useRef } from 'react'
 
 const SNAPS = ['peek', 'half', 'full']
 const NEXT_SNAP = { peek: 'half', half: 'full', full: 'peek' }
@@ -12,7 +12,11 @@ const restingTransform = snap => `translateY(calc(var(--sheet-full) - var(--shee
 // The sheet is always full height and slides down to its snap point.
 // --sheet-hidden tells scroll areas inside how much of them is off screen.
 // Any element with data-sheet-drag can be used to drag the sheet.
-export default function BottomSheet({ snap, onSnapChange, header, peekContent, floatingAction, children }) {
+// Imperative handle: getSnapHeight(snap), in pixels including the safe area.
+const BottomSheet = forwardRef(function BottomSheet(
+  { snap, onSnapChange, header, peekContent, floatingAction, children },
+  ref
+) {
   const sheetRef = useRef(null)
   const peekProbeRef = useRef(null)
   const dragRef = useRef(null)
@@ -23,6 +27,8 @@ export default function BottomSheet({ snap, onSnapChange, header, peekContent, f
     half: window.innerHeight / 2,
     full: sheetRef.current.offsetHeight
   })
+
+  useImperativeHandle(ref, () => ({ getSnapHeight: name => snapHeights()[name] }))
 
   const handlePointerDown = event => {
     wasDraggedRef.current = false
@@ -135,4 +141,6 @@ export default function BottomSheet({ snap, onSnapChange, header, peekContent, f
       )}
     </section>
   )
-}
+})
+
+export default BottomSheet
