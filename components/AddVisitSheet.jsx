@@ -97,6 +97,8 @@ export default function AddVisitSheet({ initialQuery = '', fallbackBias, restaur
   const duplicate = useMemo(() => place && findDuplicateRestaurant(restaurants, {
     place_id: place.place_id,
     restaurant_name: place.name,
+    short_location: place.short_location,
+    address: place.address,
     latitude: place.latitude,
     longitude: place.longitude
   }), [place, restaurants])

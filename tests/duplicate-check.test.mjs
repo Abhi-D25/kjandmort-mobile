@@ -51,7 +51,8 @@ test('does not match a different name within 50m', () => {
 })
 
 test('a missing location is not treated as 0,0', () => {
-  const noLocation = { latitude: null, longitude: null }
+  // Different cities, so only the coordinates could make these match
+  const noLocation = { latitude: null, longitude: null, location: 'Irvine', short_location: 'Tustin, CA' }
   assert.equal(findDuplicateRestaurant([visit(noLocation)], candidate(noLocation)), null)
   assert.equal(findDuplicateRestaurant([visit(noLocation)], candidate({ latitude: 0, longitude: 0 })), null)
 })
@@ -78,4 +79,64 @@ test('reports the latest visit date and count across all matching visits', () =>
 test('no visits means no duplicate', () => {
   assert.equal(findDuplicateRestaurant([], candidate()), null)
   assert.equal(findDuplicateRestaurant(undefined, candidate()), null)
+})
+
+// Visits saved without a place_id or coordinates
+
+const legacy = (restaurant_name, location, overrides) =>
+  visit({ restaurant_name, location, latitude: null, longitude: null, ...overrides })
+const picked = (restaurant_name, short_location, address) =>
+  candidate({ restaurant_name, short_location, address })
+const matchType = (row, place) => findDuplicateRestaurant([row], place)?.matchType ?? null
+
+test('MASALA BAE in Tustin matches the saved Masala Bae', () => {
+  const place = picked('MASALA BAE', 'Tustin, CA', '13812 Red Hill Ave, Tustin, CA 92780, USA')
+  const existing = legacy('Masala Bae', 'Tustin, CA')
+  const result = findDuplicateRestaurant([existing], place)
+  assert.equal(result.matchType, 'name_city')
+  assert.equal(result.restaurant, existing)
+  assert.equal(matchType(legacy('Masala Bae', 'Tustin'), place), 'name_city')
+  assert.equal(matchType(legacy('Masala Bae', '13812 Red Hill Ave, Tustin, CA 92780, United States'), place), 'name_city')
+})
+
+test('the same name in a different city does not match', () => {
+  assert.equal(matchType(legacy('Masala Bae', 'Tustin, CA'), picked('Masala Bae', 'Irvine, CA')), null)
+  assert.equal(matchType(legacy('Masala Bae', 'Portland, ME'), picked('Masala Bae', 'Portland, OR')), null)
+  assert.equal(matchType(legacy('Masala Bae', 'Toronto, Canada'), picked('Masala Bae', 'Ottawa, Canada')), null)
+})
+
+test('one name may contain the other, either way', () => {
+  assert.equal(matchType(legacy('Otoro', 'Irvine'), picked('Otoro Sushi', 'Irvine, CA')), 'name_city')
+  assert.equal(matchType(legacy('Kashiwa Ramen House', 'Costa Mesa'), picked('Kashiwa', 'Costa Mesa, CA')), 'name_city')
+  assert.equal(matchType(legacy('Orange Curry', 'Tustin'), picked('Masala Bae', 'Tustin, CA')), null)
+})
+
+test('names under 4 characters only match when equal', () => {
+  assert.equal(matchType(legacy('Pho', 'Tustin'), picked('Pho 79', 'Tustin, CA')), null)
+  assert.equal(matchType(legacy('Bun Bo Hue', 'Tustin'), picked('Bun', 'Tustin, CA')), null)
+  assert.equal(matchType(legacy('Pho', 'Tustin'), picked('PHO', 'Tustin, CA')), 'name_city')
+})
+
+test('punctuation, case, accents and ampersands do not matter', () => {
+  assert.equal(matchType(legacy('Caf\u00e9  Smith & Co.', 'TUSTIN, ca'), picked("CAFE Smith and Co", 'Tustin, CA')), 'name_city')
+  assert.equal(matchType(legacy('Lynda\u2019s Kitchen', 'Tustin'), picked("LYNDA'S KITCHEN", 'Tustin, CA')), 'name_city')
+})
+
+test('legacy city spellings match', () => {
+  assert.equal(matchType(legacy('Charminar', 'clairemont, sd'), picked('Charminar', 'San Diego, CA')), 'name_city')
+  assert.equal(matchType(legacy('Gihon Ethiopian Kitchen', 'Mira Mesa, sd'), picked('Gihon Ethiopian Kitchen', 'San Diego, CA')), 'name_city')
+  assert.equal(matchType(legacy('Pomegranate ', 'el cajon blvd, san diego'), picked('Pomegranate', 'San Diego, CA')), 'name_city')
+  assert.equal(matchType(legacy('Banh Khot Lady', 'westminister, CA'), picked('Banh Khot Lady', 'Westminster, CA')), 'name_city')
+})
+
+test('without a known saved city only equal names match', () => {
+  for (const location of ['OC ', '', null]) {
+    assert.equal(matchType(legacy('Masala Bae', location), picked('MASALA BAE', 'Tustin, CA')), 'name_city')
+    assert.equal(matchType(legacy('Masala Bae', location), picked('Masala Bae Grill', 'Tustin, CA')), null)
+  }
+})
+
+test('the city fallback never overrides saved coordinates', () => {
+  const farAway = visit({ location: 'Tustin, CA', latitude: metersNorth(500) })
+  assert.equal(matchType(farAway, picked('Masala Bae', 'Tustin, CA')), null)
 })

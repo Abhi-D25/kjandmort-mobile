@@ -5,7 +5,7 @@ import {
   errorResponse,
   readJsonBody,
   updateVisit,
-  withPasscode
+  withSession
 } from '../../../../lib/kjmort-rpc.js'
 
 export const dynamic = 'force-dynamic'
@@ -17,9 +17,8 @@ export async function OPTIONS(request) {
 // PUT /api/visit/[id] - Update an existing restaurant visit
 export async function PUT(request, { params }) {
   try {
-    const body = await readJsonBody(request)
-    const row = await withPasscode(request, body, passcode =>
-      updateVisit(passcode, params.id, buildVisitPayload(body)))
+    const row = await withSession(request, async session =>
+      updateVisit(session, params.id, buildVisitPayload(await readJsonBody(request))))
     return applyCors(Response.json({ success: true, data: [row] }), request)
   } catch (error) {
     return applyCors(errorResponse(error, 'Failed to update visit'), request)
@@ -29,8 +28,7 @@ export async function PUT(request, { params }) {
 // DELETE /api/visit/[id] - Delete a restaurant visit
 export async function DELETE(request, { params }) {
   try {
-    const body = await readJsonBody(request)
-    await withPasscode(request, body, passcode => deleteVisit(passcode, params.id))
+    await withSession(request, session => deleteVisit(session, params.id))
     return applyCors(Response.json({ success: true }), request)
   } catch (error) {
     return applyCors(errorResponse(error, 'Failed to delete visit'), request)

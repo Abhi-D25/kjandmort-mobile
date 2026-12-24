@@ -1,18 +1,24 @@
-import { test, beforeEach, after } from 'node:test'
+import { test, beforeEach, afterEach, after } from 'node:test'
 import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
 
 // The real Supabase client runs against a fake PostgREST, so these tests see
 // the actual schema header and URL of every database request.
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://db.example'
 process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-key'
 
+const SITE = 'https://kjandmort-mobile.vercel.app'
 const GOOD = 'move it'
+const TOKEN = 'Abc-123_'.repeat(5) + 'xyz' // base64url, 43 characters like the real ones
+const NINETY_DAYS = 7776000
 const VISIT = { country_id: 'c-in', restaurant_name: 'Masala Bae', location: 'Tustin, CA' }
 
 let requests = []
+let sessions // Tokens the fake database accepts
 let respond
 const realFetch = globalThis.fetch
 const realConsoleError = console.error
+const realNodeEnv = process.env.NODE_ENV
 console.error = () => {}
 
 // Installed before importing: supabase-js may capture fetch at creation.
@@ -30,77 +36,179 @@ globalThis.fetch = async (url, init = {}) => {
 const { GET, POST } = await import('../app/api/[[...path]]/route.js')
 const { PUT, DELETE } = await import('../app/api/visit/[id]/route.js')
 const restaurants = await import('../app/api/restaurants/route.js')
-const { mapRpcError, verifyPasscode } = await import('../lib/kjmort-rpc.js')
+const session = await import('../app/api/session/route.js')
+const { buildVisitPayload, mapRpcError } = await import('../lib/kjmort-rpc.js')
+
+const pgError = (message, code) => Response.json({ message, code }, { status: 400 })
+const rpcName = request => request.url.pathname.replace('/rest/v1/rpc/', '')
+
+// Mirrors the live functions: sign_in answers null for a wrong passphrase,
+// while the write functions raise 28000 for a session they do not know.
+function fakeDatabase(request) {
+  const { p_passcode, p_session, p_id, p_restaurant_name } = request.body
+  switch (rpcName(request)) {
+    case 'sign_in':
+      if (p_passcode !== GOOD) return Response.json(null)
+      sessions.add(TOKEN)
+      return Response.json(TOKEN)
+    case 'check_session': return Response.json(sessions.has(p_session))
+    case 'sign_out': return Response.json(sessions.delete(p_session))
+  }
+  if (!sessions.has(p_session)) return pgError('invalid_session', '28000')
+  if (rpcName(request) === 'delete_visit') return Response.json(true)
+  return Response.json({ id: p_id || 'v1', restaurant_name: p_restaurant_name })
+}
+
+beforeEach(() => {
+  requests = []
+  sessions = new Set([TOKEN])
+  respond = fakeDatabase
+})
+
+afterEach(() => {
+  if (realNodeEnv === undefined) delete process.env.NODE_ENV
+  else process.env.NODE_ENV = realNodeEnv
+})
 
 after(() => {
   globalThis.fetch = realFetch
   console.error = realConsoleError
 })
 
-const pgError = (message, code) => Response.json({ message, code }, { status: 400 })
-const rpcName = request => request.url.pathname.replace('/rest/v1/rpc/', '')
+const cookieHeader = token => ({ cookie: `theme=dark; kjm_session=${token}; other=1` })
 
-// Mirrors the live functions: verify_passcode answers false for a wrong
-// passcode, while the write functions raise 28P01.
-function fakeDatabase(request) {
-  const { p_passcode, p_id } = request.body
-  const name = rpcName(request)
-  if (name === 'verify_passcode') return Response.json(p_passcode === GOOD)
-  if (p_passcode !== GOOD) return pgError('invalid_passcode', '28P01')
-  if (name === 'delete_visit') return Response.json(true)
-  return Response.json({ id: p_id || 'v1', restaurant_name: request.body.p_restaurant_name })
-}
-
-// Accepts the passcode, then answers the write itself with `answer`.
-const respondToWrite = answer => request =>
-  rpcName(request) === 'verify_passcode' ? Response.json(true) : answer()
-
-beforeEach(() => {
-  requests = []
-  respond = fakeDatabase
-})
-
-let nextIp = 0
-function write(method, { passcode, body, ip } = {}) {
-  nextIp += 1
+function write(method, { token = TOKEN, body, headers = { origin: SITE } } = {}) {
   const id = method === 'POST' ? null : 'v1'
-  const request = new Request(`https://kjandmort-mobile.vercel.app/api/visit${id ? `/${id}` : ''}`, {
+  const request = new Request(`${SITE}/api/visit${id ? `/${id}` : ''}`, {
     method,
-    headers: {
-      'x-forwarded-for': ip || `10.1.0.${nextIp}`,
-      ...(passcode && { 'x-edit-passcode': passcode })
-    },
+    headers: { ...headers, ...(token && cookieHeader(token)) },
     ...(body && { body: JSON.stringify(body) })
   })
   const handler = { POST, PUT, DELETE }[method]
   return handler(request, { params: id ? { id } : { path: ['visit'] } })
 }
-const read = path => GET(
-  new Request(`https://kjandmort-mobile.vercel.app/api/${path}`),
-  { params: { path: path.split('/') } }
+
+const postRestaurant = ({ token, headers = { origin: SITE } } = {}) => restaurants.POST(
+  new Request(`${SITE}/api/restaurants`, {
+    method: 'POST',
+    headers: { ...headers, ...(token && cookieHeader(token)) },
+    body: JSON.stringify(FULL_BODY)
+  })
 )
 
-test('writes without a passcode get 401 and never reach the database', async () => {
+const read = path => GET(new Request(`${SITE}/api/${path}`), { params: { path: path.split('/') } })
+
+// Every request gets its own IP unless a test pins one
+let nextIp = 0
+function callSession(method, { token, passcode, ip, url = SITE, headers = { origin: SITE } } = {}) {
+  nextIp += 1
+  return session[method](new Request(`${url}/api/session`, {
+    method,
+    headers: {
+      'x-forwarded-for': ip || `10.1.0.${nextIp}`,
+      ...headers,
+      ...(token && cookieHeader(token))
+    },
+    ...(passcode !== undefined && { body: JSON.stringify({ passcode }) })
+  }))
+}
+
+// { value, attributes } of the session cookie a response sets, or null
+function sessionCookie(response) {
+  const cookies = response.headers.getSetCookie()
+  if (cookies.length === 0) return null
+  assert.equal(cookies.length, 1)
+  const [pair, ...attributes] = cookies[0].split('; ')
+  assert.ok(pair.startsWith('kjm_session='))
+  return { value: pair.slice('kjm_session='.length), attributes }
+}
+
+async function assertSignInRequired(response, label) {
+  assert.equal(response.status, 401, label)
+  assert.equal((await response.json()).code, 'SIGN_IN_REQUIRED', label)
+}
+
+// Writes
+
+test('writes without a session cookie get 401 and never reach the database', async () => {
   for (const method of ['POST', 'PUT', 'DELETE']) {
-    const response = await write(method, { body: VISIT })
-    assert.equal(response.status, 401, method)
+    await assertSignInRequired(await write(method, { token: null, body: VISIT }), method)
+  }
+  await assertSignInRequired(await postRestaurant(), 'restaurants')
+  assert.equal(requests.length, 0)
+})
+
+test('the passphrase no longer authorizes a write', async () => {
+  for (const method of ['POST', 'PUT', 'DELETE']) {
+    await assertSignInRequired(await write(method, {
+      token: null,
+      headers: { origin: SITE, 'x-edit-passcode': GOOD },
+      body: { ...VISIT, passcode: GOOD }
+    }), method)
   }
   assert.equal(requests.length, 0)
 })
 
-test('writes with a wrong passcode get 401', async () => {
+test('writes with an expired session get 401', async () => {
+  sessions.clear() // The database treats an expired session as unknown
   for (const method of ['POST', 'PUT', 'DELETE']) {
-    const response = await write(method, { body: VISIT, passcode: 'wrong' })
-    assert.equal(response.status, 401, method)
-    assert.deepEqual(await response.json(), { error: 'Invalid passphrase', code: 'INVALID_PASSCODE' })
+    await assertSignInRequired(await write(method, { body: VISIT }), method)
   }
-  // The failed attempt is logged by verify_passcode, and no write is tried
-  assert.deepEqual(requests.map(rpcName), ['verify_passcode', 'verify_passcode', 'verify_passcode'])
+  await assertSignInRequired(await postRestaurant({ token: TOKEN }), 'restaurants')
+  assert.equal(requests.length, 4)
+  assert.ok(requests.every(request => request.body.p_session === TOKEN))
+})
+
+test('writes with a tampered token get 401', async () => {
+  const tampered = `${TOKEN.slice(0, -1)}A`
+  for (const token of [tampered, '%00', 'a b', '"quoted"']) {
+    for (const method of ['POST', 'PUT', 'DELETE']) {
+      await assertSignInRequired(await write(method, { token, body: VISIT }), `${method} ${token}`)
+    }
+  }
+  // Only a well-formed token is worth asking the database about
+  assert.deepEqual(requests.map(request => request.body.p_session), [tampered, tampered, tampered])
+})
+
+test('writes after signing out get 401', async () => {
+  assert.equal((await write('DELETE')).status, 200)
+  assert.equal((await callSession('DELETE', { token: TOKEN })).status, 200)
+  for (const method of ['POST', 'PUT', 'DELETE']) {
+    await assertSignInRequired(await write(method, { body: VISIT }), method)
+  }
+})
+
+test('writes need an allowed Origin, or a same-origin Referer when there is none', async () => {
+  const rejected = [
+    { origin: 'https://evil.example' },
+    { origin: 'null' },
+    { origin: 'https://evil.example', referer: `${SITE}/` },
+    { referer: 'https://evil.example/' },
+    {}
+  ]
+  for (const headers of rejected) {
+    const responses = [
+      await write('POST', { headers, body: VISIT }),
+      await write('PUT', { headers, body: VISIT }),
+      await write('DELETE', { headers }),
+      await postRestaurant({ token: TOKEN, headers }),
+      await callSession('POST', { headers, passcode: GOOD }),
+      await callSession('DELETE', { headers, token: TOKEN })
+    ]
+    for (const response of responses) {
+      assert.equal(response.status, 403, JSON.stringify(headers))
+      assert.equal((await response.json()).code, 'ORIGIN_NOT_ALLOWED')
+      assert.equal(sessionCookie(response), null)
+    }
+  }
+  assert.equal(requests.length, 0)
+
+  assert.equal((await write('DELETE', { headers: { referer: `${SITE}/` } })).status, 200)
 })
 
 const FULL_BODY = {
   ...VISIT,
-  passcode: 'ignored when the header is set',
+  passcode: 'dropped',
   items: { appetizers: ['Samosa'], entrees: [], drinks: [], dessert: [] },
   items_devoured: 'Everything',
   notes: 'Ask for the corner booth',
@@ -156,81 +264,54 @@ const EMPTY_ARGS = {
   p_address: null
 }
 
-test('valid writes verify first, then call kjmort RPCs with the exact named parameters', async () => {
+test('writes with a valid session call kjmort RPCs with the exact named parameters', async () => {
   for (const method of ['POST', 'PUT', 'DELETE']) {
-    const response = await write(method, { body: FULL_BODY, passcode: GOOD })
+    const response = await write(method, { body: FULL_BODY })
     assert.equal(response.status, 200, method)
-    assert.equal((await response.json()).success, true)
+    const text = await response.text()
+    assert.equal(JSON.parse(text).success, true)
+    assert.ok(!text.includes(TOKEN))
   }
 
   // Only RPC paths: a direct insert, update or delete would hit /rest/v1/restaurants
   assert.deepEqual(requests.map(request => request.url.pathname), [
-    '/rest/v1/rpc/verify_passcode', '/rest/v1/rpc/add_visit',
-    '/rest/v1/rpc/verify_passcode', '/rest/v1/rpc/update_visit',
-    '/rest/v1/rpc/verify_passcode', '/rest/v1/rpc/delete_visit'
+    '/rest/v1/rpc/add_visit', '/rest/v1/rpc/update_visit', '/rest/v1/rpc/delete_visit'
   ])
   for (const request of requests) {
     assert.equal(request.method, 'POST')
     assert.equal(request.headers.get('content-profile'), 'kjmort')
   }
-  assert.deepEqual(requests[0].body, { p_passcode: GOOD })
-  assert.deepEqual(requests[1].body, { p_passcode: GOOD, ...FULL_ARGS })
-  assert.deepEqual(requests[3].body, { p_passcode: GOOD, p_id: 'v1', ...FULL_ARGS, p_update_items: true })
-  assert.deepEqual(requests[5].body, { p_passcode: GOOD, p_id: 'v1' })
+  assert.deepEqual(requests[0].body, { p_session: TOKEN, ...FULL_ARGS })
+  assert.deepEqual(requests[1].body, { p_session: TOKEN, p_id: 'v1', ...FULL_ARGS, p_update_items: true })
+  assert.deepEqual(requests[2].body, { p_session: TOKEN, p_id: 'v1' })
 })
 
 test('POST /api/restaurants adds a visit like POST /api/visit', async () => {
-  const post = passcode => restaurants.POST(new Request('https://kjandmort-mobile.vercel.app/api/restaurants', {
-    method: 'POST',
-    headers: { 'x-edit-passcode': passcode, 'x-forwarded-for': '10.2.0.1' },
-    body: JSON.stringify(FULL_BODY)
-  }))
-  const response = await post(GOOD)
+  const response = await postRestaurant({ token: TOKEN })
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), { success: true, data: [{ id: 'v1', restaurant_name: 'Masala Bae' }] })
-  assert.deepEqual(requests.map(rpcName), ['verify_passcode', 'add_visit'])
-  assert.deepEqual(requests[1].body, { p_passcode: GOOD, ...FULL_ARGS })
-  assert.equal((await post('wrong')).status, 401)
-})
-
-test('GET /api/restaurants lists all visits, or one country with country_id', async () => {
-  respond = () => Response.json([{ id: 'v1' }])
-  for (const [query, filter] of [['', null], ['?country_id=c-in', 'eq.c-in']]) {
-    const response = await restaurants.GET(
-      new Request(`https://kjandmort-mobile.vercel.app/api/restaurants${query}`))
-    assert.equal(response.status, 200)
-    assert.deepEqual(await response.json(), [{ id: 'v1' }])
-    const request = requests.at(-1)
-    assert.equal(request.method, 'GET')
-    assert.equal(request.headers.get('accept-profile'), 'kjmort')
-    assert.equal(request.url.searchParams.get('country_id'), filter)
-  }
-})
-
-test('the passcode can come from the body', async () => {
-  const response = await write('POST', { body: { ...VISIT, passcode: GOOD } })
-  assert.equal(response.status, 200)
-  assert.deepEqual(requests.map(request => request.body.p_passcode), [GOOD, GOOD])
+  assert.deepEqual(requests.map(rpcName), ['add_visit'])
+  assert.deepEqual(requests[0].body, { p_session: TOKEN, ...FULL_ARGS })
 })
 
 test('a new visit without a date is dated today', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-23T12:00:00Z') })
-  await write('POST', { body: VISIT, passcode: GOOD })
-  assert.deepEqual(requests[1].body, { p_passcode: GOOD, ...EMPTY_ARGS, p_visit_date: '2026-12-23' })
+  await write('POST', { body: VISIT })
+  assert.deepEqual(requests[0].body, { p_session: TOKEN, ...EMPTY_ARGS, p_visit_date: '2026-12-23' })
 })
 
 test('an update flags items only when they were sent, and never invents a date', async () => {
-  await write('PUT', { body: VISIT, passcode: GOOD })
-  assert.deepEqual(requests[1].body, { p_passcode: GOOD, p_id: 'v1', ...EMPTY_ARGS, p_update_items: false })
+  await write('PUT', { body: VISIT })
+  assert.deepEqual(requests[0].body, { p_session: TOKEN, p_id: 'v1', ...EMPTY_ARGS, p_update_items: false })
 
-  await write('PUT', { body: { ...VISIT, items: null }, passcode: GOOD })
-  assert.equal(requests[3].body.p_items, null)
-  assert.equal(requests[3].body.p_update_items, true, 'null clears the stored items')
+  await write('PUT', { body: { ...VISIT, items: null } })
+  assert.equal(requests[1].body.p_items, null)
+  assert.equal(requests[1].body.p_update_items, true, 'null clears the stored items')
 })
 
 test('rating is sent as an integer or null', async () => {
   for (const [rating, expected] of [[4, 4], ['4', 4], [0, null], ['', null], [null, null]]) {
-    await write('POST', { body: { ...VISIT, rating }, passcode: GOOD })
+    await write('POST', { body: { ...VISIT, rating } })
     assert.equal(requests.at(-1).body.p_rating, expected, JSON.stringify(rating))
   }
 })
@@ -245,9 +326,9 @@ test('invalid visit data gets 400', async () => {
     { ...VISIT, google_maps_uri: 'javascript:alert(1)' }
   ]
   for (const body of bad) {
-    assert.equal((await write('POST', { body, passcode: GOOD })).status, 400, JSON.stringify(body))
+    assert.equal((await write('POST', { body })).status, 400, JSON.stringify(body))
   }
-  assert.ok(requests.every(request => rpcName(request) === 'verify_passcode'))
+  assert.equal(requests.length, 0)
 })
 
 test('a visit needs a real name and a country', async () => {
@@ -260,17 +341,27 @@ test('a visit needs a real name and a country', async () => {
   ]
   for (const method of ['POST', 'PUT']) {
     for (const [patch, error] of cases) {
-      const response = await write(method, { body: { ...VISIT, ...patch }, passcode: GOOD })
+      const response = await write(method, { body: { ...VISIT, ...patch } })
       assert.equal(response.status, 400, `${method} ${JSON.stringify(patch)}`)
-      assert.deepEqual(await response.json(), { error, code: 'INVALID_DATA' })
+      assert.deepEqual(await response.json(), { error, message: error, code: 'INVALID_DATA' })
     }
   }
-  assert.ok(requests.every(request => rpcName(request) === 'verify_passcode'))
+  assert.equal(requests.length, 0)
 })
 
 test('the restaurant name is trimmed before saving', async () => {
-  await write('POST', { body: { ...VISIT, restaurant_name: '  Masala Bae ' }, passcode: GOOD })
-  assert.equal(requests[1].body.p_restaurant_name, 'Masala Bae')
+  await write('POST', { body: { ...VISIT, restaurant_name: '  Masala Bae ' } })
+  assert.equal(requests[0].body.p_restaurant_name, 'Masala Bae')
+})
+
+test('en and em dashes in the name and notes are saved as hyphens', () => {
+  const build = fields => buildVisitPayload({ ...VISIT, ...fields })
+  assert.equal(build({ restaurant_name: 'Chubby Dumplings\u2014MICHELIN' }).restaurant_name, 'Chubby Dumplings - MICHELIN')
+  assert.equal(build({ restaurant_name: ' Cafe  \u2013  Bar ' }).restaurant_name, 'Cafe - Bar')
+  assert.equal(build({ restaurant_name: 'SHABU-WORKS' }).restaurant_name, 'SHABU-WORKS')
+  assert.equal(build({ notes: 'Great \u2014 go back\n\u2013 try the naan' }).notes, 'Great - go back\n - try the naan')
+  assert.equal(build({ notes: '' }).notes, null)
+  assert.equal('notes' in build({}), false)
 })
 
 test('missing name and country errors from the database stay clear', () => {
@@ -283,27 +374,14 @@ test('missing name and country errors from the database stay clear', () => {
   }
 })
 
-test('a database throttle (SQLSTATE 54000) becomes 429 and stops the write', async () => {
-  respond = () => pgError('passcode_throttled', '54000')
-  for (const method of ['POST', 'PUT', 'DELETE']) {
-    const response = await write(method, { body: VISIT, passcode: GOOD })
-    assert.equal(response.status, 429, method)
-    assert.deepEqual(await response.json(), {
-      error: 'Too many failed attempts. Try again in 15 minutes.', code: 'PASSCODE_THROTTLED'
-    })
-  }
-  assert.ok(requests.every(request => rpcName(request) === 'verify_passcode'))
-})
-
 test('RPC errors map by SQLSTATE or by message', () => {
   const cases = [
     [{ code: '54000', message: '' }, 429, 'PASSCODE_THROTTLED'],
     [{ code: 'P0001', message: 'passcode_throttled' }, 429, 'PASSCODE_THROTTLED'],
     [{ code: 'P0001', message: 'Too many attempts' }, 429, 'PASSCODE_THROTTLED'],
     [{ code: 'P0001', message: 'passcode_locked' }, 429, 'PASSCODE_THROTTLED'],
-    [{ code: '28P01', message: '' }, 401, 'INVALID_PASSCODE'],
-    [{ code: '28000', message: '' }, 401, 'INVALID_PASSCODE'],
-    [{ code: 'P0001', message: 'invalid_passcode' }, 401, 'INVALID_PASSCODE'],
+    [{ code: '28000', message: '' }, 401, 'SIGN_IN_REQUIRED'],
+    [{ code: 'P0001', message: 'invalid_session' }, 401, 'SIGN_IN_REQUIRED'],
     [{ code: 'P0002', message: '' }, 404, 'NOT_FOUND'],
     [{ code: 'P0001', message: 'visit_not_found' }, 404, 'NOT_FOUND'],
     [{ code: '40P01', message: 'deadlock detected', details: 'blocked by process 7' }, 500, 'RPC_FAILED']
@@ -314,52 +392,185 @@ test('RPC errors map by SQLSTATE or by message', () => {
   }
 })
 
-test('ten wrong passcodes lock an IP for 15 minutes', async t => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
-  const ip = '198.51.100.7'
-  for (let i = 0; i < 10; i += 1) {
-    assert.equal((await write('DELETE', { passcode: 'wrong', ip })).status, 401)
-  }
-
-  const sent = requests.length
-  assert.equal((await write('DELETE', { passcode: GOOD, ip })).status, 429)
-  assert.equal(requests.length, sent, 'locked requests stay away from the database')
-  assert.equal((await write('DELETE', { passcode: GOOD })).status, 200, 'other IPs still work')
-
-  t.mock.timers.tick(15 * 60 * 1000)
-  assert.equal((await write('DELETE', { passcode: GOOD, ip })).status, 200)
-})
-
-test('a correct passcode resets the failure count', async () => {
-  const ip = '198.51.100.8'
-  const failNineTimes = async () => {
-    for (let i = 0; i < 9; i += 1) await write('DELETE', { passcode: 'wrong', ip })
-  }
-  await failNineTimes()
-  assert.equal((await write('DELETE', { passcode: GOOD, ip })).status, 200)
-  await failNineTimes()
-  assert.equal((await write('DELETE', { passcode: GOOD, ip })).status, 200)
-})
-
 test('writes to a missing visit get 404, and other database errors stay private', async () => {
-  respond = respondToWrite(() => pgError('visit_not_found', 'P0002'))
-  assert.equal((await write('PUT', { body: VISIT, passcode: GOOD })).status, 404)
-  respond = respondToWrite(() => Response.json(false))
-  assert.equal((await write('DELETE', { passcode: GOOD })).status, 404)
-  respond = respondToWrite(() => Response.json({ id: null, restaurant_name: null }))
-  assert.equal((await write('PUT', { body: VISIT, passcode: GOOD })).status, 404)
+  respond = () => pgError('visit_not_found', 'P0002')
+  assert.equal((await write('PUT', { body: VISIT })).status, 404)
+  respond = () => Response.json(false)
+  assert.equal((await write('DELETE')).status, 404)
+  respond = () => Response.json({ id: null, restaurant_name: null })
+  assert.equal((await write('PUT', { body: VISIT })).status, 404)
 
-  respond = respondToWrite(() => pgError('relation "secret_table" is broken', 'XX000'))
-  const response = await write('POST', { body: VISIT, passcode: GOOD })
+  respond = () => pgError('relation "secret_table" is broken', 'XX000')
+  const response = await write('POST', { body: VISIT })
   assert.equal(response.status, 500)
   assert.ok(!(await response.text()).includes('secret_table'))
 })
 
-test('verifyPasscode returns the RPC boolean', async () => {
-  assert.equal(await verifyPasscode(GOOD), true)
+// Signing in and out
+
+test('signing in sets an HttpOnly cookie and keeps the token out of the body', async () => {
+  const response = await callSession('POST', { passcode: GOOD })
+  assert.equal(response.status, 200)
+  assert.deepEqual(sessionCookie(response), {
+    value: TOKEN,
+    attributes: ['Path=/', `Max-Age=${NINETY_DAYS}`, 'HttpOnly', 'SameSite=Lax', 'Secure']
+  })
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await response.json(), { signedIn: true })
+
+  assert.deepEqual(requests.map(rpcName), ['sign_in'])
+  assert.deepEqual(requests[0].body, { p_passcode: GOOD })
   assert.equal(requests[0].headers.get('content-profile'), 'kjmort')
-  respond = () => Response.json(false)
-  assert.equal(await verifyPasscode('wrong'), false)
+})
+
+test('a wrong or missing passphrase gets 401 and no cookie', async () => {
+  for (const passcode of ['wrong', '', null, 7, undefined]) {
+    const response = await callSession('POST', { passcode })
+    assert.equal(response.status, 401, JSON.stringify(passcode))
+    assert.equal((await response.json()).code, 'INVALID_PASSCODE')
+    assert.equal(sessionCookie(response), null)
+  }
+  assert.deepEqual(requests.map(request => request.body.p_passcode), ['wrong'])
+})
+
+test('a database throttle (SQLSTATE 54000) on sign-in becomes 429', async () => {
+  respond = () => pgError('passcode_throttled', '54000')
+  const response = await callSession('POST', { passcode: GOOD })
+  assert.equal(response.status, 429)
+  const { code, message } = await response.json()
+  assert.equal(code, 'PASSCODE_THROTTLED')
+  assert.equal(message, 'Too many failed attempts. Try again in 15 minutes.')
+  assert.equal(sessionCookie(response), null)
+})
+
+test('ten wrong passphrases lock an IP for 15 minutes', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const ip = '198.51.100.7'
+  for (let i = 0; i < 10; i += 1) {
+    assert.equal((await callSession('POST', { passcode: 'wrong', ip })).status, 401)
+  }
+
+  const sent = requests.length
+  assert.equal((await callSession('POST', { passcode: GOOD, ip })).status, 429)
+  assert.equal(requests.length, sent, 'locked requests stay away from the database')
+  assert.equal((await callSession('POST', { passcode: GOOD })).status, 200, 'other IPs still work')
+
+  t.mock.timers.tick(15 * 60 * 1000)
+  assert.equal((await callSession('POST', { passcode: GOOD, ip })).status, 200)
+})
+
+test('signing in resets the failure count', async () => {
+  const ip = '198.51.100.8'
+  for (let round = 0; round < 2; round += 1) {
+    for (let i = 0; i < 9; i += 1) await callSession('POST', { passcode: 'wrong', ip })
+    assert.equal((await callSession('POST', { passcode: GOOD, ip })).status, 200)
+  }
+})
+
+test('GET /api/session renews the cookie of a valid session', async () => {
+  const response = await callSession('GET', { token: TOKEN, headers: {} })
+  const { value, attributes } = sessionCookie(response)
+  assert.equal(value, TOKEN)
+  assert.ok(attributes.includes(`Max-Age=${NINETY_DAYS}`))
+  assert.ok(attributes.includes('HttpOnly'))
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await response.json(), { signedIn: true })
+  assert.deepEqual(requests.map(rpcName), ['check_session'])
+  assert.deepEqual(requests[0].body, { p_session: TOKEN })
+})
+
+test('GET /api/session clears the cookie of an invalid session', async () => {
+  sessions.clear()
+  const response = await callSession('GET', { token: TOKEN })
+  const { value, attributes } = sessionCookie(response)
+  assert.equal(value, '')
+  assert.ok(attributes.includes('Max-Age=0'))
+  assert.deepEqual(await response.json(), { signedIn: false })
+})
+
+test('GET /api/session without a cookie is signed out, without a database call', async () => {
+  assert.deepEqual(await (await callSession('GET')).json(), { signedIn: false })
+  assert.equal(requests.length, 0)
+})
+
+test('DELETE /api/session ends the session and clears the cookie', async () => {
+  const response = await callSession('DELETE', { token: TOKEN })
+  assert.deepEqual(await response.json(), { signedIn: false })
+  assert.equal(sessionCookie(response).value, '')
+  assert.ok(sessionCookie(response).attributes.includes('Max-Age=0'))
+  assert.deepEqual(requests.map(rpcName), ['sign_out'])
+  assert.deepEqual(requests[0].body, { p_session: TOKEN })
+  assert.equal(sessions.size, 0)
+})
+
+test('a database failure keeps the cookie, so nobody is signed out by an outage', async () => {
+  respond = () => pgError('down', 'XX000')
+  for (const method of ['GET', 'DELETE']) {
+    const response = await callSession(method, { token: TOKEN })
+    assert.equal(response.status, 500, method)
+    assert.equal(sessionCookie(response), null, method)
+  }
+})
+
+test('the cookie is Secure everywhere except on plain http localhost', async () => {
+  const isSecure = async (url, headers = {}) => {
+    const response = await callSession('GET', { url, headers })
+    return sessionCookie(response).attributes.includes('Secure')
+  }
+  process.env.NODE_ENV = 'production'
+  assert.equal(await isSecure(SITE), true)
+  assert.equal(await isSecure('http://kjandmort.example'), true)
+  assert.equal(await isSecure('http://localhost:3000', { 'x-forwarded-proto': 'https' }), true)
+  assert.equal(await isSecure('http://0.0.0.0:3000', { host: 'kjandmort.example' }), true)
+  assert.equal(await isSecure('http://localhost:3000'), false)
+  assert.equal(await isSecure('http://127.0.0.1:3000', { 'x-forwarded-proto': 'http' }), false)
+  process.env.NODE_ENV = 'development'
+  assert.equal(await isSecure('http://192.168.1.20:3000'), false)
+})
+
+test('no client code stores the passphrase or handles the token', () => {
+  const root = new URL('../', import.meta.url)
+  const files = ['app', 'components', 'hooks', 'lib'].flatMap(folder =>
+    readdirSync(new URL(folder, root), { recursive: true })
+      .filter(name => /\.(js|jsx|mjs|ts|tsx)$/.test(name))
+      .map(name => `${folder}/${name}`))
+  assert.ok(files.includes('components/PasscodeSheet.jsx'))
+
+  // The one exception: app load deletes the passphrase older versions stored
+  const cleanup = "localStorage.removeItem('kjmort_edit_passcode')"
+  assert.equal(readFileSync(new URL('app/page.js', root), 'utf8').split(cleanup).length, 2)
+
+  for (const file of files) {
+    const text = readFileSync(new URL(file, root), 'utf8')
+    const source = file === 'app/page.js' ? text.replace(cleanup, '') : text
+    assert.doesNotMatch(source, /kjmort_edit_passcode|x-edit-passcode|(get|save|clear)SavedPasscode/i, file)
+    if (/passcode|passphrase|session-cookie/i.test(source)) {
+      assert.doesNotMatch(source, /localStorage|sessionStorage|document\.cookie/, file)
+    }
+    if (source.includes("'use client'")) assert.doesNotMatch(source, /kjm_session|session-cookie/, file)
+  }
+})
+
+// Reads
+
+test('reads stay open to anyone', async () => {
+  respond = () => Response.json([])
+  for (const path of ['aggregate', 'countries', 'restaurants-index']) {
+    assert.equal((await read(path)).status, 200, path)
+  }
+})
+
+test('GET /api/restaurants lists all visits, or one country with country_id', async () => {
+  respond = () => Response.json([{ id: 'v1' }])
+  for (const [query, filter] of [['', null], ['?country_id=c-in', 'eq.c-in']]) {
+    const response = await restaurants.GET(new Request(`${SITE}/api/restaurants${query}`))
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), [{ id: 'v1' }])
+    const request = requests.at(-1)
+    assert.equal(request.method, 'GET')
+    assert.equal(request.headers.get('accept-profile'), 'kjmort')
+    assert.equal(request.url.searchParams.get('country_id'), filter)
+  }
 })
 
 test('aggregate reads schema kjmort and reports the latest visit per country', async () => {
@@ -393,7 +604,7 @@ test('country details work by path and query, and 404 when unknown', async () =>
   }
   for (const path of ['country/in', 'country?code=IN']) {
     const response = await GET(
-      new Request(`https://kjandmort-mobile.vercel.app/api/${path}`),
+      new Request(`${SITE}/api/${path}`),
       { params: { path: path.split('?')[0].split('/') } }
     )
     assert.equal(response.status, 200, path)

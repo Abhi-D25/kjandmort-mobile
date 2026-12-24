@@ -126,6 +126,12 @@ test('details forwards the session token and uses the minimal field mask', async
   })
 })
 
+test('details replaces en and em dashes in the name', async () => {
+  mockGoogle({ ...MASALA_BAE, displayName: { text: 'Masala Bae\u2014Tustin \u2013 Grill' } })
+  const body = await (await details(detailsRequest('placeId=abc'))).json()
+  assert.equal(body.name, 'Masala Bae - Tustin - Grill')
+})
+
 test('details rejects a placeId that could change the upstream path', async () => {
   const response = await details(detailsRequest('placeId=..'))
   assert.equal(response.status, 400)
@@ -195,10 +201,10 @@ test('requests from other origins get 403 before reaching Google', async () => {
   assert.equal(calls.length, 0)
 })
 
-test('a same-origin Referer or a passcode header passes the gate', async () => {
+test('a same-origin Referer passes the gate, a passcode header does not', async () => {
   const get = extra => details(new Request(`${BASE}/details?placeId=abc`, { headers: extra }))
   assert.equal((await get({ referer: `${ORIGIN}/`, 'x-real-ip': '10.9.0.1' })).status, 200)
-  assert.equal((await get({ 'x-edit-passcode': 'x', 'x-real-ip': '10.9.0.2' })).status, 200)
+  assert.equal((await get({ 'x-edit-passcode': 'x', 'x-real-ip': '10.9.0.2' })).status, 403)
 })
 
 test('CORS allows only listed origins and never a wildcard', () => {

@@ -6,6 +6,7 @@ import {
   formatShortLocation,
   isValidSessionToken
 } from '../../../../lib/places.js'
+import { normalizeDashes } from '../../../../lib/text.js'
 
 export const dynamic = 'force-dynamic'
 
@@ -48,7 +49,7 @@ export async function GET(request) {
   const { countryName, cuisineLabel } = deriveCuisineCountry(place)
   return respond({
     place_id: place.id,
-    name: place.displayName?.text || '',
+    name: normalizeDashes(place.displayName?.text || ''),
     address: place.formattedAddress || '',
     short_location: formatShortLocation(place.addressComponents, place.formattedAddress),
     cuisine_country: countryName,

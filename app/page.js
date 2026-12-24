@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
 import { LocateFixed, Plus } from 'lucide-react'
 import AddVisitSheet from '@/components/AddVisitSheet'
@@ -12,7 +12,7 @@ import EditVisitSheet from '@/components/EditVisitSheet'
 import InstallPrompt from '@/components/InstallPrompt'
 import Legend from '@/components/Legend'
 import MapView from '@/components/MapView'
-import { usePasscodeGate } from '@/components/PasscodeSheet'
+import { SignOutButton, useSession } from '@/components/PasscodeSheet'
 import TopBar from '@/components/TopBar'
 import { countriesQuery, getJson, secondaryButton } from '@/components/shared'
 import { invalidateVisitData } from '@/lib/query-keys'
@@ -54,7 +54,16 @@ function CuisineTour() {
   // { type: 'add', query } | { type: 'edit' | 'delete', visit }
   const [dialog, setDialog] = useState(null)
   const [announcement, setAnnouncement] = useState('')
-  const { sendWrite, passcodeSheet } = usePasscodeGate()
+  const { isSignedIn, requireSignIn, sendWrite, signOut, signInSheet } = useSession()
+
+  // One-time cleanup: older versions kept the passphrase on the device
+  useEffect(() => {
+    try {
+      localStorage.removeItem('kjmort_edit_passcode')
+    } catch {
+      // Storage is blocked, so there is nothing to remove
+    }
+  }, [])
 
   const aggregate = useQuery({ queryKey: ['countries-aggregate'], queryFn: () => getJson('/api/aggregate') })
   const restaurantsIndex = useQuery({
@@ -81,16 +90,24 @@ function CuisineTour() {
     mapRef.current?.focusCountry(code, { sheetHeight: sheetRef.current.getSnapHeight('half') })
   }
 
-  const openAdd = (query = '') => {
+  // Every way into editing goes through here, so viewing never asks to sign in
+  const openDialog = nextDialog => requireSignIn(() => {
     setAnnouncement('')
-    setDialog({
-      type: 'add',
-      query,
-      bias: getFallbackBias(restaurants, viewportRef.current)
-    })
-  }
+    setDialog(nextDialog)
+  })
+  const openAdd = (query = '') => openDialog({
+    type: 'add',
+    query,
+    bias: getFallbackBias(restaurants, viewportRef.current)
+  })
   const findNearby = country => openAdd(`${country.name} restaurant`)
   const closeDialog = () => setDialog(null)
+
+  const handleSignOut = async () => {
+    await signOut()
+    closeDialog()
+    setAnnouncement('Signed out.')
+  }
 
   const handleBackgroundTap = () => {
     setSelected(null)
@@ -200,8 +217,8 @@ function CuisineTour() {
             onBack={() => setSelected(null)}
             onAdd={() => openAdd()}
             onFindNearby={findNearby}
-            onEdit={visit => setDialog({ type: 'edit', visit })}
-            onDelete={visit => setDialog({ type: 'delete', visit })}
+            onEdit={visit => openDialog({ type: 'edit', visit })}
+            onDelete={visit => openDialog({ type: 'delete', visit })}
           />
         )}
         {/* Stays mounted under a country, so Back keeps the search and scroll.
@@ -223,6 +240,12 @@ function CuisineTour() {
             onAdd={() => openAdd()}
             onTabChange={setBrowseTab}
           />
+          {/* On the left, clear of the + button */}
+          {isSignedIn && snap === 'full' && (
+            <footer className="shrink-0 border-t border-coast px-2 pb-[env(safe-area-inset-bottom)] pr-20">
+              <SignOutButton onSignOut={handleSignOut} />
+            </footer>
+          )}
         </div>
       </BottomSheet>
 
@@ -242,7 +265,7 @@ function CuisineTour() {
       {dialog?.type === 'delete' && (
         <DeleteConfirmModal visit={dialog.visit} onDelete={deleteVisit} onClose={closeDialog} />
       )}
-      {passcodeSheet}
+      {signInSheet}
 
       <p role="status" className="sr-only">{announcement}</p>
     </main>
