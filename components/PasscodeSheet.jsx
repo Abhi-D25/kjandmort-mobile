@@ -4,9 +4,9 @@ import { useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Eye, EyeOff } from 'lucide-react'
 import Sheet from './Sheet'
-import { ErrorNote, getJson, Spinner, iconButton, inputClass, primaryButton, textButton } from './shared'
+import { ErrorNote, getJson, Spinner, iconButton, inputClass, primaryButton } from './shared'
 
-const WRONG_PASSPHRASE = 'That passphrase is not right. Check it and try again.'
+const WRONG_PASSPHRASE = "That passphrase isn't right. Check it and try again."
 const LOCKED_OUT = 'Too many wrong tries. Signing in is locked for 15 minutes, then you can try again here.'
 const UNREACHABLE = 'Could not reach the server. Check your connection and try again.'
 const SOMETHING_WRONG = 'Something went wrong. Please try again.'
@@ -34,6 +34,7 @@ async function request(url, { method, body }) {
 
 // Signing in once per device, instead of a passphrase on every edit.
 // - requireSignIn(action) runs the action, asking to sign in first if needed.
+// - signIn opens the sheet, and resolves to whether the user signed in.
 // - sendWrite resolves to the response body, or null if the user backs out of
 //   signing in again after the session ended.
 export function useSession() {
@@ -87,6 +88,7 @@ export function useSession() {
     isSignedIn: Boolean(session?.signedIn),
     requireSignIn,
     sendWrite,
+    signIn: askToSignIn,
     signOut,
     signInSheet: prompt && <PasscodeSheet {...prompt} />
   }
@@ -163,32 +165,5 @@ export default function PasscodeSheet({ onSignedIn, onClose }) {
         </button>
       </form>
     </Sheet>
-  )
-}
-
-// Self-contained, so it can move anywhere. Render it only when signed in.
-export function SignOutButton({ onSignOut }) {
-  const [isBusy, setIsBusy] = useState(false)
-  const [error, setError] = useState(null)
-
-  const handleClick = async () => {
-    setIsBusy(true)
-    setError(null)
-    try {
-      await onSignOut()
-    } catch (signOutError) {
-      setError(signOutError.message)
-    } finally {
-      setIsBusy(false)
-    }
-  }
-
-  return (
-    <div className="flex items-center gap-2">
-      <button type="button" onClick={handleClick} disabled={isBusy} className={`${textButton} shrink-0 text-meta`}>
-        {isBusy ? 'Signing out' : 'Sign out'}
-      </button>
-      <ErrorNote>{error}</ErrorNote>
-    </div>
   )
 }

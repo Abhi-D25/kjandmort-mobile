@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { findDuplicateRestaurant, haversineMeters } from '../lib/places.js'
+import { findDuplicateRestaurant, haversineMeters, preferStoredName } from '../lib/places.js'
 
 const LAT = 33.7455
 const LNG = -117.8677
@@ -139,4 +139,28 @@ test('without a known saved city only equal names match', () => {
 test('the city fallback never overrides saved coordinates', () => {
   const farAway = visit({ location: 'Tustin, CA', latitude: metersNorth(500) })
   assert.equal(matchType(farAway, picked('Masala Bae', 'Tustin, CA')), null)
+})
+
+// The name shown and saved for a picked place
+
+const storedAs = restaurant_name => ({ restaurant: visit({ restaurant_name }) })
+
+test('an all caps Places name gives way to the stored name', () => {
+  assert.equal(preferStoredName('MASALA BAE', storedAs('Masala Bae')), 'Masala Bae')
+  assert.equal(preferStoredName('CAF\u00c9 85\u00b0C', storedAs('Caf\u00e9 85\u00b0C ')), 'Caf\u00e9 85\u00b0C')
+  const duplicate = findDuplicateRestaurant([visit()], candidate({ restaurant_name: 'MASALA BAE' }))
+  assert.equal(preferStoredName('MASALA BAE', duplicate), 'Masala Bae')
+})
+
+test('an all caps Places name stays without a stored name', () => {
+  assert.equal(preferStoredName('MASALA BAE', null), 'MASALA BAE')
+  for (const name of ['', ' ', null, undefined]) assert.equal(preferStoredName('MASALA BAE', storedAs(name)), 'MASALA BAE')
+})
+
+test('any other Places name stays as it is', () => {
+  for (const name of ['Masala Bae', 'masala bae', 'MASALA Bae', '1886', '\u5bff\u53f8']) {
+    assert.equal(preferStoredName(name, storedAs('Old Name')), name)
+  }
+  assert.equal(preferStoredName('', storedAs('Old Name')), '')
+  assert.equal(preferStoredName(undefined, storedAs('Old Name')), '')
 })

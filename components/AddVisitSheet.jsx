@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { normalizeCountryName } from '@/lib/country-codes'
 import { formatVisitDate } from '@/lib/dates'
-import { createSessionToken, findDuplicateRestaurant } from '@/lib/places'
+import { createSessionToken, findDuplicateRestaurant, preferStoredName } from '@/lib/places'
 import SearchField from './SearchField'
 import Sheet from './Sheet'
 import VisitForm, { draftToPayload, newDraft } from './VisitForm'
@@ -49,7 +49,8 @@ export default function AddVisitSheet({ initialQuery = '', fallbackBias, restaur
   const [openError, setOpenError] = useState(null)
 
   const [place, setPlace] = useState(null)
-  const [draft, setDraft] = useState(null)
+  const [enteredDraft, setDraft] = useState(null)
+  const [isNameEdited, setIsNameEdited] = useState(false)
   const [isEditingPlace, setIsEditingPlace] = useState(false)
   const [isRepeatVisit, setIsRepeatVisit] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
@@ -103,11 +104,21 @@ export default function AddVisitSheet({ initialQuery = '', fallbackBias, restaur
     longitude: place.longitude
   }), [place, restaurants])
 
-  const updateDraft = patch => setDraft(current => ({ ...current, ...patch }))
+  // Worked out here instead of saved in the draft, because the visits may still
+  // be loading when a place is picked
+  const draft = place && !isNameEdited
+    ? { ...enteredDraft, restaurant_name: preferStoredName(enteredDraft.restaurant_name, duplicate) }
+    : enteredDraft
+
+  const updateDraft = patch => {
+    if ('restaurant_name' in patch) setIsNameEdited(true)
+    setDraft(current => ({ ...current, ...patch }))
+  }
 
   const startForm = (nextStep, nextPlace, values) => {
     setPlace(nextPlace)
     setDraft(newDraft(values))
+    setIsNameEdited(false)
     setIsEditingPlace(nextStep === 'manual' || !values.restaurant_name || !values.location)
     setIsRepeatVisit(false)
     setSaveError(null)
@@ -247,7 +258,7 @@ export default function AddVisitSheet({ initialQuery = '', fallbackBias, restaur
       {step !== 'search' && duplicate && !isRepeatVisit && (
         <div className="space-y-4 overflow-y-auto px-4 pb-6">
           <div className="rounded-card border border-coast bg-white px-3 py-3">
-            <h3 className="break-words font-semibold">{place.name}</h3>
+            <h3 className="break-words font-semibold">{draft.restaurant_name}</h3>
             <p className="break-words text-meta text-ink/70">{place.address}</p>
           </div>
           <section role="status" className="space-y-3 rounded-card border border-crown bg-[#FDE7C8] p-3">

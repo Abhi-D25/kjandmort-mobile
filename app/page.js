@@ -12,7 +12,7 @@ import EditVisitSheet from '@/components/EditVisitSheet'
 import InstallPrompt from '@/components/InstallPrompt'
 import Legend from '@/components/Legend'
 import MapView from '@/components/MapView'
-import { SignOutButton, useSession } from '@/components/PasscodeSheet'
+import { useSession } from '@/components/PasscodeSheet'
 import TopBar from '@/components/TopBar'
 import { countriesQuery, getJson, secondaryButton } from '@/components/shared'
 import { invalidateVisitData } from '@/lib/query-keys'
@@ -54,7 +54,7 @@ function CuisineTour() {
   // { type: 'add', query } | { type: 'edit' | 'delete', visit }
   const [dialog, setDialog] = useState(null)
   const [announcement, setAnnouncement] = useState('')
-  const { isSignedIn, requireSignIn, sendWrite, signOut, signInSheet } = useSession()
+  const { isSignedIn, requireSignIn, sendWrite, signIn, signOut, signInSheet } = useSession()
 
   // One-time cleanup: older versions kept the passphrase on the device
   useEffect(() => {
@@ -102,6 +102,12 @@ function CuisineTour() {
   })
   const findNearby = country => openAdd(`${country.name} restaurant`)
   const closeDialog = () => setDialog(null)
+
+  // From the menu there is nothing to open next: just stay in view mode
+  const handleSignIn = async () => {
+    setAnnouncement('')
+    if (await signIn()) setAnnouncement('Signed in.')
+  }
 
   const handleSignOut = async () => {
     await signOut()
@@ -169,20 +175,29 @@ function CuisineTour() {
         onViewportChange={handleViewportChange}
       />
 
-      <div className="pointer-events-none fixed inset-x-0 top-0 z-20">
-        <TopBar visitedCountries={visitedCount} totalVisits={totalVisits} isLoading={!aggregate.data || restaurantsIndex.isPending} />
-        <div className="flex flex-col items-start gap-2 px-4 pt-2 [&>aside]:w-full">
-          <InstallPrompt />
-          {isMapMoved && snap !== 'full' && (
-            <button
-              type="button"
-              onClick={() => mapRef.current?.resetView()}
-              className={`${secondaryButton} fade-in pointer-events-auto rounded-full shadow-sm`}
-            >
-              <LocateFixed aria-hidden="true" className="h-4 w-4" /> Reset view
-            </button>
-          )}
-        </div>
+      {/* Above the sheet, so the account menu is not covered at Full */}
+      <div className="pointer-events-none fixed inset-x-0 top-0 z-40">
+        <TopBar
+          visitedCountries={visitedCount}
+          totalVisits={totalVisits}
+          isLoading={!aggregate.data || restaurantsIndex.isPending}
+          isSignedIn={isSignedIn}
+          onSignIn={handleSignIn}
+          onSignOut={handleSignOut}
+        />
+      </div>
+      {/* Starts below the 57px top bar */}
+      <div className="pointer-events-none fixed inset-x-0 top-[calc(57px+env(safe-area-inset-top))] z-20 flex flex-col items-start gap-2 px-4 pt-2 [&>aside]:w-full">
+        <InstallPrompt />
+        {isMapMoved && snap !== 'full' && (
+          <button
+            type="button"
+            onClick={() => mapRef.current?.resetView()}
+            className={`${secondaryButton} fade-in pointer-events-auto rounded-full shadow-sm`}
+          >
+            <LocateFixed aria-hidden="true" className="h-4 w-4" /> Reset view
+          </button>
+        )}
       </div>
 
       <BottomSheet
@@ -240,12 +255,6 @@ function CuisineTour() {
             onAdd={() => openAdd()}
             onTabChange={setBrowseTab}
           />
-          {/* On the left, clear of the + button */}
-          {isSignedIn && snap === 'full' && (
-            <footer className="shrink-0 border-t border-coast px-2 pb-[env(safe-area-inset-bottom)] pr-20">
-              <SignOutButton onSignOut={handleSignOut} />
-            </footer>
-          )}
         </div>
       </BottomSheet>
 
